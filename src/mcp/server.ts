@@ -1,0 +1,168 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import type { VaultIndexer } from "../core/index.js";
+import {
+  recall,
+  search,
+  noteOutline,
+  readSection,
+  related,
+  timeline,
+} from "../core/retrieve.js";
+import {
+  writeNote,
+  appendNote,
+  dailyNote,
+  readNote,
+} from "../core/vault.js";
+import { loadConfig } from "../core/db.js";
+
+const txt = (o: unknown) => ({ content: [{ type: "text" as const, text: String(o) }] });
+const json = (o: unknown) => txt(JSON.stringify(o, null, 0));
+
+export function createMcpServer(idx: VaultIndexer): McpServer {
+  const cfg = loadConfig(idx.vaultRoot);
+  const srv = new McpServer(
+    { name: "engram", version: "0.1.0" },
+    { instructions: "Local-first markdown knowledge base. Prefer recall/search with a token budget, then drill down with outline/read." }
+  );
+
+  srv.registerTool(
+    "recall",
+    {
+      description: "Cited, token-budgeted context answering a question about the vault. Use first.",
+      inputSchema: {
+        question: z.string(),
+        budget_tokens: z.number().int().min(64).max(32000).default(2048),
+      },
+    },
+    async ({ question, budget_tokens }) => {
+      const r = await recall(idx.db, question, { budgetTokens: budget_tokens });
+      return json({ context: r.context, tokens: r.tokensUsed, n: r.hits.length });
+    }
+  );
+
+  srv.registerTool(
+    "search",
+    {
+      description: "Ranked note snippets matching a query. Optional date range (ISO).",
+      inputSchema: {
+        query: z.string(),
+        budget_tokens: z.number().int().min(64).max(32000).default(1024),
+        since: z.string().optional(),
+        until: z.string().optional(),
+      },
+    },
+    async ({ query, budget_tokens, since, until }) => {
+      const q = since || until ? `${query} in ${since ?? ""}..${until ?? ""}` : query;
+      const hits = await search(idx.db, q, { budgetTokens: budget_tokens });
+      return json(
+        hits.map((h) => ({
+          path: h.path,
+          heading: h.headingPath,
+          lines: `${h.startLine}-${h.endLine}`,
+          date: h.dates[0] ?? null,
+          snippet: h.snippet,
+        }))
+      );
+    }
+  );
+
+  srv.registerTool(
+    "outline",
+    {
+      description: "Note structure: title, headings w/ line ranges, links, tags, dates.",
+      inputSchema: { path: z.string() },
+    },
+    async ({ path }) => {
+      const o = noteOutline(idx.db, path.endsWith(".md") ? path : `${path}.md`);
+      return o ? json(o) : txt(`not found: ${path}`);
+    }
+  );
+
+  srv.registerTool(
+    "read",
+    {
+      description: "Read a note, or only one section by heading name.",
+      inputSchema: { path: z.string(), section: z.string().optional() },
+    },
+    async ({ path, section }) => {
+      const p = path.endsWith(".md") ? path : `${path}.md`;
+      if (section) {
+        const s = readSection(idx.db, p, section);
+        return s ? txt(s.text) : txt(`section not found: ${section} in ${p}`);
+      }
+      const full = readNote(idx.vaultRoot, p);
+      return full !== null ? txt(full) : txt(`not found: ${p}`);
+    }
+  );
+
+  srv.registerTool(
+    "related",
+    {
+      description: "Backlinks, outlinks, and semantically similar notes for a note.",
+      inputSchema: { path: z.string() },
+    },
+    async ({ path }) => {
+      const p = path.endsWith(".md") ? path : `${path}.md`;
+      return json(related(idx.db, p));
+    }
+  );
+
+  srv.registerTool(
+    "timeline",
+    {
+      description: "Dated mentions/facts about an entity, oldest first.",
+      inputSchema: { entity: z.string() },
+    },
+    async ({ entity }) => json(timeline(idx.db, entity))
+  );
+
+  srv.registerTool(
+    "write_note",
+    {
+      description: "Create or overwrite a note (markdown). Adds frontmatter if absent.",
+      inputSchema: { path: z.string(), content: z.string() },
+    },
+    async ({ path, content }) => json(writeNote(idx, path, content))
+  );
+
+  srv.registerTool(
+    "append_note",
+    {
+      description: "Append markdown to a note, optionally under a named heading.",
+      inputSchema: {
+        path: z.string(),
+        content: z.string(),
+        heading: z.string().optional(),
+      },
+    },
+    async ({ path, content, heading }) => json(appendNote(idx, path, content, heading))
+  );
+
+  srv.registerTool(
+    "daily",
+    {
+      description: "Get (creating if needed) the daily note for a date (YYYY-MM-DD, default today).",
+      inputSchema: { date: z.string().optional() },
+    },
+    async ({ date }) => json(dailyNote(idx, cfg, date))
+  );
+
+  srv.registerTool(
+    "vault_stats",
+    {
+      description: "Vault + index counts and freshness.",
+      inputSchema: {},
+    },
+    async () => json(idx.db.stats())
+  );
+
+  return srv;
+}
+
+export async function serveStdio(idx: VaultIndexer): Promise<void> {
+  const srv = createMcpServer(idx);
+  await srv.connect(new StdioServerTransport());
+}

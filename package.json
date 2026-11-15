@@ -1,0 +1,49 @@
+{
+  "name": "engram",
+  "version": "0.1.0",
+  "description": "Local-first, open-source knowledge base: an Obsidian-compatible vault for humans and a token-efficient memory layer for AI agents.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "engram": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/cli/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "bench": "tsx bench/run.ts",
+    "ui:dev": "npm --prefix ui run dev",
+    "ui:build": "npm --prefix ui run build"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@hono/node-server": "^1.19.7",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "better-sqlite3": "^13.2.0",
+    "chokidar": "^4.0.3",
+    "commander": "^14.0.2",
+    "gpt-tokenizer": "^3.0.1",
+    "gray-matter": "^4.0.3",
+    "hono": "^4.13.18",
+    "sqlite-vec": "^0.1.9"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.0.0",
+    "tsup": "^8.5.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "ui/dist",
+    "README.md",
+    "LICENSE"
+  ]
+}

@@ -1,0 +1,239 @@
+import Database from "better-sqlite3";
+import * as sqliteVec from "sqlite-vec";
+import { mkdirSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const SCHEMA_VERSION = 1;
+
+export interface FileRow {
+  path: string;
+  mtime: number;
+  size: number;
+  hash: string;
+  title: string;
+  frontmatter: string;
+  created: string | null;
+  modified: string | null;
+  embedded: number;
+}
+
+export interface ChunkRow {
+  id: number;
+  path: string;
+  heading_path: string;
+  seq: number;
+  text: string;
+  start_line: number;
+  end_line: number;
+  tokens: number;
+  dates: string; // comma-joined ISO dates best-effort for this chunk's note
+}
+
+export class EngramDB {
+  db: Database.Database;
+
+  constructor(public engramDir: string) {
+    mkdirSync(engramDir, { recursive: true });
+    this.db = new Database(join(engramDir, "index.db"));
+    this.db.pragma("journal_mode = WAL");
+    this.db.pragma("synchronous = NORMAL");
+    sqliteVec.load(this.db);
+    this.migrate();
+  }
+
+  private migrate() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE IF NOT EXISTS files(
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        title TEXT NOT NULL,
+        frontmatter TEXT NOT NULL DEFAULT '{}',
+        created TEXT,
+        modified TEXT,
+        embedded INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS chunks(
+        id INTEGER PRIMARY KEY,
+        path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+        heading_path TEXT NOT NULL DEFAULT '',
+        seq INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        tokens INTEGER NOT NULL,
+        dates TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path);
+      CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+        text, heading_path, path,
+        content='chunks', content_rowid='id',
+        tokenize='unicode61'
+      );
+      CREATE TABLE IF NOT EXISTS links(
+        src_path TEXT NOT NULL,
+        dst_target TEXT NOT NULL,
+        dst_path TEXT,
+        kind TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        PRIMARY KEY(src_path, dst_target, kind)
+      );
+      CREATE INDEX IF NOT EXISTS idx_links_dst ON links(dst_path);
+      CREATE INDEX IF NOT EXISTS idx_links_target ON links(dst_target);
+      CREATE TABLE IF NOT EXISTS tags(
+        path TEXT NOT NULL,
+        tag TEXT NOT NULL,
+        PRIMARY KEY(path, tag)
+      );
+      CREATE INDEX IF NOT EXISTS idx_tags_tag ON tags(tag);
+      CREATE TABLE IF NOT EXISTS entities(
+        name TEXT PRIMARY KEY,
+        canonical TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS chunk_entities(
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        entity TEXT NOT NULL,
+        PRIMARY KEY(chunk_id, entity)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ce_entity ON chunk_entities(entity);
+      CREATE TABLE IF NOT EXISTS facts(
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        date TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_facts_date ON facts(date);
+      CREATE TABLE IF NOT EXISTS summaries(
+        scope TEXT NOT NULL,
+        path TEXT NOT NULL,
+        text TEXT NOT NULL,
+        PRIMARY KEY(scope, path)
+      );
+    `);
+    this.db
+      .prepare("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version',?)")
+      .run(String(SCHEMA_VERSION));
+  }
+
+  clearFileData(path: string) {
+    this.db.prepare("DELETE FROM files WHERE path=?").run(path); // cascades chunks
+    this.db.prepare("DELETE FROM links WHERE src_path=?").run(path);
+    this.db.prepare("DELETE FROM tags WHERE path=?").run(path);
+  }
+
+  getFile(path: string): FileRow | undefined {
+    return this.db.prepare("SELECT * FROM files WHERE path=?").get(path) as
+      | FileRow
+      | undefined;
+  }
+
+  allFiles(): FileRow[] {
+    return this.db.prepare("SELECT * FROM files ORDER BY path").all() as FileRow[];
+  }
+
+  stats() {
+    const q = (sql: string) => (this.db.prepare(sql).get() as Record<string, number>);
+    return {
+      files: q("SELECT count(*) c FROM files").c,
+      chunks: q("SELECT count(*) c FROM chunks").c,
+      embedded: this.hasVecTable()
+        ? q("SELECT count(*) c FROM chunks c JOIN chunks_vec v ON v.chunk_id=c.id").c
+        : 0,
+      links: q("SELECT count(*) c FROM links").c,
+      tags: q("SELECT count(DISTINCT tag) c FROM tags").c,
+      entities: q("SELECT count(*) c FROM entities").c,
+    };
+  }
+
+  hasVecTable(): boolean {
+    return !!this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='chunks_vec'")
+      .get();
+  }
+
+  vecDim(): number | null {
+    if (!this.hasVecTable()) return null;
+    const row = this.db
+      .prepare("SELECT value FROM meta WHERE key='vec_dim'")
+      .get() as { value: string } | undefined;
+    return row ? +row.value : null;
+  }
+
+  /** Create the vec0 table lazily, sized to whatever the backend emits. */
+  ensureVecTable(dim: number) {
+    const cur = this.vecDim();
+    if (cur === dim) return;
+    if (cur !== null) {
+      // embedding model changed dimensions: rebuild the vector table
+      this.db.exec("DROP TABLE chunks_vec");
+      this.db.prepare("UPDATE files SET embedded=0").run();
+    }
+    this.db.exec(
+      `CREATE VIRTUAL TABLE chunks_vec USING vec0(
+         embedding float[${dim}] distance_metric=cosine, +chunk_id INTEGER)`
+    );
+    this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('vec_dim',?)").run(String(dim));
+  }
+
+  chunksNeedingEmbeddings(limit: number): { id: number; text: string }[] {
+    if (!this.hasVecTable()) {
+      return this.db.prepare("SELECT id, text FROM chunks LIMIT ?").all(limit) as {
+        id: number;
+        text: string;
+      }[];
+    }
+    return this.db
+      .prepare(
+        `SELECT c.id, c.text FROM chunks c
+         WHERE NOT EXISTS (SELECT 1 FROM chunks_vec v WHERE v.chunk_id = c.id)
+         LIMIT ?`
+      )
+      .all(limit) as { id: number; text: string }[];
+  }
+
+  insertEmbedding(chunkId: number, vec: Float32Array) {
+    this.ensureVecTable(vec.length);
+    this.db
+      .prepare("INSERT OR REPLACE INTO chunks_vec(chunk_id, embedding) VALUES(?, ?)")
+      .run(BigInt(chunkId), Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength));
+  }
+
+  close() {
+    this.db.close();
+  }
+}
+
+export function engramDirFor(vaultRoot: string): string {
+  return join(vaultRoot, ".engram");
+}
+
+export function vaultConfigPath(vaultRoot: string): string {
+  return join(engramDirFor(vaultRoot), "config.json");
+}
+
+export interface VaultConfig {
+  dailyFolder: string;
+  templatesFolder: string;
+  ignoreDirs: string[];
+  embedModel: string;
+}
+
+export const DEFAULT_CONFIG: VaultConfig = {
+  dailyFolder: "Daily",
+  templatesFolder: ".engram/templates",
+  ignoreDirs: [".obsidian", ".git", ".engram", "node_modules", ".trash"],
+  embedModel: "Snowflake/snowflake-arctic-embed-s",
+};
+
+export function loadConfig(vaultRoot: string): VaultConfig {
+  const p = vaultConfigPath(vaultRoot);
+  if (existsSync(p)) {
+    try {
+      return { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(p, "utf8")) };
+    } catch {
+      return DEFAULT_CONFIG;
+    }
+  }
+  return DEFAULT_CONFIG;
+}
