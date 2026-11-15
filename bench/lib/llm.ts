@@ -35,8 +35,8 @@ export async function ollamaChat(prompt: string, o: ChatOptions): Promise<ChatRe
   });
   let r: Response | null = null;
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 3 && !r; attempt++) {
-    if (attempt) await new Promise((res) => setTimeout(res, 5000 * attempt));
+  for (let attempt = 0; attempt < 5 && !r; attempt++) {
+    if (attempt) await new Promise((res) => setTimeout(res, 5000 * 2 ** (attempt - 1)));
     try {
       r = await fetch(`${OLLAMA}/api/chat`, {
         method: "POST",
