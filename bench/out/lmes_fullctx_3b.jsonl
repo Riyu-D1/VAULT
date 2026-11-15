@@ -1,2 +1,0 @@
-{"qid":"e47becba","type":"single-session-user","correct":false,"f1":0,"hypothesis":"ERROR: TypeError: fetch failed","answer":"Business Administration","ctxTokens":0,"promptTokens":0,"retrievalMs":0,"answerMs":0,"nItems":0}
-{"qid":"c5e8278d","type":"single-session-user","correct":false,"f1":0,"hypothesis":"ERROR: TypeError: fetch failed","answer":"Johnson","ctxTokens":0,"promptTokens":0,"retrievalMs":0,"answerMs":0,"nItems":0}
