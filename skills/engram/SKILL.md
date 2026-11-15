@@ -12,7 +12,7 @@ Engram is a local-first Markdown knowledge base with a hybrid (BM25 + vector + g
 Never read whole notes to find something. Spend tokens in this order:
 
 1. **`search(query, budget_tokens)`** — get ranked *snippets* with paths, headings, and dates. Usually enough.
-2. **`get_outline(path)`** — a note's heading tree, tags, links, and dates (~50-200 tokens). Decide which section you need.
+2. **`outline(path)`** — a note's heading tree, tags, links, and dates (~50-200 tokens). Decide which section you need.
 3. **`read(path, section)`** — fetch only the section you identified.
 4. `read(path)` with no section — only when you truly need the whole note.
 
@@ -22,14 +22,14 @@ Use `budget_tokens` on every search/recall call. Prefer 500–1500 for lookups, 
 
 - `search(query, budget_tokens?, since?, until?)` → ranked snippets `{path, heading, dates, snippet, channels}`.
 - `recall(question, budget_tokens?)` → a compact cited context `[1] path#heading (date) …` ready to answer from. Start here for questions.
-- `get_outline(path)` → `{title, headings[{path, lines}], links, tags, dates}`.
+- `outline(path)` → `{title, headings[{path, lines}], links, tags, dates}`.
 - `read(path, section?)` → note or section text.
 - `related(path)` → `{backlinks, outlinks, similar}` — graph + vector neighbors.
 - `timeline(entity)` → dated facts about a person/project, oldest→newest.
 - `list_notes(prefix?)` → note paths (filter by folder prefix).
 - `write_note(path, content)` / `append_note(path, content, heading?)` → create/update notes.
-- `daily_note(date?)` → open/create `Daily/YYYY-MM-DD.md`.
-- `stats()` → index counts.
+- `daily(date?)` → open/create `Daily/YYYY-MM-DD.md`.
+- `vault_stats()` → index counts.
 
 ## Recipes
 
@@ -39,9 +39,9 @@ Use `budget_tokens` on every search/recall call. Prefer 500–1500 for lookups, 
 
 **"Find contradictions about Z"** → `recall("Z", 3000)`, then `timeline("Z")` — dated facts in conflict are contradictions; cite both dates.
 
-**"Summarize my notes on X"** → `search(X)` → `get_outline(top paths)` → `read` only the sections that matter.
+**"Summarize my notes on X"** → `search(X)` → `outline(top paths)` → `read` only the sections that matter.
 
-**Writing** → prefer `append_note` with a `heading` to add under a section rather than rewriting whole notes. New facts belong in `daily_note` or an existing topic note; use `[[wikilinks]]` to connect.
+**Writing** → prefer `append_note` with a `heading` to add under a section rather than rewriting whole notes. New facts belong in `daily` or an existing topic note; use `[[wikilinks]]` to connect.
 
 ## Conventions
 

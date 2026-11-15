@@ -48,6 +48,8 @@ export function createApp(idx: VaultIndexer) {
     const hits = await search(idx.db, String(query ?? ""), {
       budgetTokens: Number(budget_tokens) || 1024,
       now: new Date(),
+      since: since ? String(since) : undefined,
+      until: until ? String(until) : undefined,
     });
     return c.json(
       hits.map((h) => ({

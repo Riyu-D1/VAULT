@@ -42,3 +42,32 @@ Format: date — decision — rationale — alternatives rejected.
 - 2026-11-15 — **`.engram/` metadata dir inside the vault**, models cached in
   `~/.engram/models`. Keeps vault portable; `.obsidian/` untouched — Engram can
   run *inside* a live Obsidian vault without conflict.
+- 2026-11-15 — **Embedding backend = Ollama `nomic-embed-text` (768d) with
+  Transformers.js fallback.** On this machine Node runs x64 under Rosetta and
+  onnxruntime-node ships no darwin-x64 binary — Ollama (native arm64) embeds at
+  ~10× the speed. `ENGRAM_EMBED_BACKEND=ollama|transformers|none` selects;
+  `none` exists for CI/smoke tests (BM25-only mode is a first-class path).
+  The vector dim is stored in `meta`; a dim mismatch recreates `chunks_vec`.
+- 2026-11-15 — **better-sqlite3 v13 binds JS numbers as REAL** — sqlite-vec
+  rejects REAL for its integer args. Integer params use BigInt. Cost us an
+  hour; documented so nobody re-discovers it.
+- 2026-11-15 — **Snippet = densest query-term window, not chunk head.**
+  Head-truncation was dropping answers buried mid-chunk (verified on live
+  benchmark failures: gold file ranked #1 yet answer missing from context).
+  `bestWindow()` picks the ~`snippetTokens` span with the densest query-term
+  cluster — same trick Obsidian/every search UI uses. BM25-only retrieval
+  improved visibly on diagnostic cases.
+- 2026-11-15 — **Baselines that don't use vectors skip embedding at ingest**
+  (`naive-fts`, `engram-bm25`): ~2-4min/question saved, no effect on their
+  results.
+- 2026-11-15 — **50k-note index: one SQLite tx + cached statements +
+  basename-map link resolution.** `LIKE '%/name'` per link was O(files×links)
+  — effectively hung at 50k. Basename map is O(1)/lookup (case-folded to keep
+  SQLite-LIKE's case-insensitive forgiveness). Result: 104.8s cold index
+  (≈2ms/note, linear), p50 search 222ms, RSS 1.77GB on 50k notes.
+- 2026-11-15 — **Benchmark answer/judge switched to `llama3.2:3b`.**
+  qwen2.5:7b answers correctly but ~192s/question and it pressured 16GB RAM
+  into swap with the embed model resident. 3b is ~4× faster; we log answer
+  model + judge in every result row so runs are comparable apples-to-apples.
+  Known cost: some "I don't have information" answers occur when gold IS in
+  context (weak extraction) — reported honestly in RESULTS.md.

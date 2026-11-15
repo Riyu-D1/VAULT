@@ -15,6 +15,7 @@ import {
   appendNote,
   dailyNote,
   readNote,
+  listNotes,
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
 
@@ -55,8 +56,7 @@ export function createMcpServer(idx: VaultIndexer): McpServer {
       },
     },
     async ({ query, budget_tokens, since, until }) => {
-      const q = since || until ? `${query} in ${since ?? ""}..${until ?? ""}` : query;
-      const hits = await search(idx.db, q, { budgetTokens: budget_tokens });
+      const hits = await search(idx.db, query, { budgetTokens: budget_tokens, since, until });
       return json(
         hits.map((h) => ({
           path: h.path,
@@ -148,6 +148,18 @@ export function createMcpServer(idx: VaultIndexer): McpServer {
       inputSchema: { date: z.string().optional() },
     },
     async ({ date }) => json(dailyNote(idx, cfg, date))
+  );
+
+  srv.registerTool(
+    "list_notes",
+    {
+      description: "List note paths, optionally filtered by folder prefix.",
+      inputSchema: { prefix: z.string().optional() },
+    },
+    async ({ prefix }) => {
+      const notes = listNotes(idx, prefix ?? "");
+      return json({ notes, count: notes.length });
+    }
   );
 
   srv.registerTool(

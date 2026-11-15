@@ -8,6 +8,8 @@ export interface RecallOptions {
   k?: number; // candidates per channel
   now?: Date; // reference "now" for relative date queries (bench injects question_date)
   embed?: boolean; // set false to force lexical-only (tests, or pre-embedding)
+  since?: string; // explicit ISO date range override (beats query parsing)
+  until?: string;
 }
 
 export interface Hit {
@@ -294,6 +296,10 @@ export async function fusedQuery(
   const k = opts.k ?? 40;
   const now = opts.now ?? new Date();
   const temporal = parseTemporal(query, now);
+  if (opts.since || opts.until) {
+    if (opts.since) temporal.since = opts.since;
+    if (opts.until) temporal.until = opts.until;
+  }
   const vec =
     opts.embed === false ? new Map<number, number>() : await vecCandidates(db, query, k);
   const graph = graphCandidates(db, query, k);
