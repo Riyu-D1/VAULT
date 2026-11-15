@@ -128,6 +128,8 @@ engram -v <vault> daily | stats | serve [-p 7123] | mcp
 ## Docs
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module layout & data flow
+- [`docs/MCP.md`](docs/MCP.md) — MCP tool reference
+- [`docs/CLI.md`](docs/CLI.md) — CLI reference
 - [`docs/RESEARCH.md`](docs/RESEARCH.md) — competitive analysis & benchmark survey
 - [`docs/DECISIONS.md`](docs/DECISIONS.md) — decision log
 - [`bench/RESULTS.md`](bench/RESULTS.md) — benchmark methodology + tables
