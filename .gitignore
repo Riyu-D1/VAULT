@@ -6,3 +6,4 @@ bench/data/
 *.log
 .DS_Store
 .engram/
+bench/work/
