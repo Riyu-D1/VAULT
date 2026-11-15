@@ -21,6 +21,29 @@ export class VaultIndexer {
   private watcher: FSWatcher | null = null;
   private embedding = false;
   private _stmts: Record<string, import("better-sqlite3").Statement> | null = null;
+  /** basename-without-.md → shortest matching note path. Rebuilt per scan and
+   *  after each write; resolves `[[Name]]` Obsidian-style in O(1) instead of a
+   *  per-link LIKE suffix scan (which is O(files) and made scans quadratic). */
+  private linkIndex = new Map<string, string>();
+
+  private rebuildLinkIndex() {
+    this.linkIndex.clear();
+    for (const f of this.db.allFiles()) {
+      const base = f.path.split("/").pop()!.replace(/\.md$/i, "").toLowerCase();
+      const cur = this.linkIndex.get(base);
+      if (!cur || f.path.length < cur.length) this.linkIndex.set(base, f.path);
+    }
+  }
+
+  private resolveTarget(target: string): string | null {
+    const s = this.stmts();
+    const direct = (s.resolveLink.get(target, `${target}.md`) as
+      | { path: string }
+      | undefined)?.path;
+    if (direct) return direct;
+    // basename match, case-insensitive (matches prior LIKE semantics)
+    return this.linkIndex.get(target.toLowerCase()) ?? null;
+  }
   onProgress: ((s: { phase: string; done: number; total: number }) => void) | null = null;
 
   constructor(public vaultRoot: string) {
@@ -56,9 +79,7 @@ export class VaultIndexer {
       ),
       insTag: db.prepare("INSERT OR IGNORE INTO tags(path,tag) VALUES(?,?)"),
       resolveLink: db.prepare(
-        `SELECT path FROM files
-         WHERE path=? OR path=? OR path LIKE '%/' || ? ESCAPE '\\'
-         ORDER BY length(path) LIMIT 1`
+        `SELECT path FROM files WHERE path=? OR path=? LIMIT 1`
       ),
       updLink: db.prepare(
         "UPDATE links SET dst_path=? WHERE dst_target=? AND dst_path IS NULL"
@@ -129,6 +150,9 @@ export class VaultIndexer {
         note.dates[0] ?? null,
         note.dates[note.dates.length - 1] ?? null
       );
+      const baseName = rel.split("/").pop()!.replace(/\.md$/i, "").toLowerCase();
+      const cur = this.linkIndex.get(baseName);
+      if (!cur || rel.length < cur.length) this.linkIndex.set(baseName, rel);
       const datesJoined = note.dates.join(",");
       const entitySet = new Set(note.entities.map((e) => e.toLowerCase()));
       note.chunks.forEach((ch, i) => {
@@ -154,16 +178,11 @@ export class VaultIndexer {
           if (ch.text.includes(f.text.slice(0, 60))) s.insFact.run(cid, f.text, f.date);
         }
       });
-      // resolve link targets: exact path, "<target>.md", or basename suffix match
-      const esc = (s2: string) => s2.replace(/[%_\\]/g, (c) => "\\" + c);
       for (const l of note.links) {
-        const t = l.target;
-        const dst = (s.resolveLink.get(t, `${t}.md`, `${esc(t)}.md`) as
-          | { path: string }
-          | undefined)?.path;
+        const dst = this.resolveTarget(l.target);
         s.insLink.run(
           rel,
-          t,
+          l.target,
           dst ?? null,
           l.embed ? "embed" : l.block ? "block" : l.heading ? "heading" : "wiki",
           l.line
@@ -190,6 +209,8 @@ export class VaultIndexer {
         .run(relPath);
     s.delFts.run(relPath);
     this.db.clearFileData(relPath);
+    const base = relPath.split("/").pop()!.replace(/\.md$/i, "").toLowerCase();
+    if (this.linkIndex.get(base) === relPath) this.linkIndex.delete(base);
   }
 
   /** Full incremental scan. */
@@ -199,6 +220,7 @@ export class VaultIndexer {
     const seen = new Set<string>();
     const paths: string[] = [];
     for (const p of this.walk(this.vaultRoot)) paths.push(p);
+    this.rebuildLinkIndex();
     // One transaction for the whole scan: per-file fsync dominates otherwise.
     const scanAll = this.db.db.transaction(() => {
       for (const abs of paths) {
@@ -216,6 +238,7 @@ export class VaultIndexer {
       }
     });
     scanAll();
+    this.rebuildLinkIndex();
     this.resolveLinks();
     chunks = (this.db.db.prepare("SELECT count(*) c FROM chunks").get() as { c: number }).c;
     let embedded = 0;
@@ -227,11 +250,8 @@ export class VaultIndexer {
   resolveLinks() {
     const s = this.stmts();
     const unresolved = s.unresolved.all() as { dst_target: string }[];
-    const esc = (t: string) => t.replace(/[%_\\]/g, (c) => "\\" + c);
     for (const { dst_target: t } of unresolved) {
-      const hit = (s.resolveLink.get(t, `${t}.md`, `${esc(t)}.md`) as
-        | { path: string }
-        | undefined)?.path;
+      const hit = this.resolveTarget(t);
       if (hit) s.updLink.run(hit, t);
     }
   }

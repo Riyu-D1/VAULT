@@ -405,14 +405,13 @@ export function noteOutline(
 ): { title: string; headings: { path: string; lines: string }[]; links: string[]; tags: string[]; dates: string[] } | null {
   const f = db.getFile(path);
   if (!f) return null;
-  const chunks = db.db
-    .prepare("SELECT heading_path, start_line, end_line, seq FROM chunks WHERE path=? ORDER BY seq")
-    .all(path) as { heading_path: string; start_line: number; end_line: number }[];
-  const headings = chunks
-    .filter((c) => c.heading_path)
-    .map((c) => ({
-      path: c.heading_path,
-      lines: `${c.start_line}-${c.end_line}`,
+  // Packed chunks only carry the first heading of their span — rebuild the
+  // true heading tree from the reassembled note text.
+  const headings = splitSections(readFullNote(db, path))
+    .filter((s) => s.headingPath.length)
+    .map((s) => ({
+      path: s.headingPath.join(" > "),
+      lines: `${s.startLine}-${s.endLine}`,
     }));
   const links = (
     db.db.prepare("SELECT DISTINCT dst_target FROM links WHERE src_path=?").all(path) as {
