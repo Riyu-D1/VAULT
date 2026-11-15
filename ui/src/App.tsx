@@ -1,0 +1,579 @@
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { api, type SearchHit, type Outline, type Related, type Stats, type Graph } from "./api";
+import { createRenderer, stripFrontmatter, parseFrontmatter } from "./md";
+import { StoreProvider, useStore } from "./store";
+import { Editor } from "./cm";
+
+const md = createRenderer();
+
+// ---------------- helpers ----------------
+
+function useDebounce<T>(v: T, ms: number): T {
+  const [d, setD] = useState(v);
+  useEffect(() => {
+    const t = setTimeout(() => setD(v), ms);
+    return () => clearTimeout(t);
+  }, [v, ms]);
+  return d;
+}
+
+const base = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
+
+// ---------------- left sidebar ----------------
+
+function FileTree({ onOpen, refresh }: { onOpen: (p: string) => void; refresh: () => void }) {
+  const { state, dispatch } = useStore();
+  const [filter, setFilter] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  interface Node { name: string; path?: string; children: Record<string, Node> }
+  const tree = useMemo(() => {
+    const root: Record<string, Node> = {};
+    for (const p of state.notes) {
+      if (filter && !p.toLowerCase().includes(filter.toLowerCase())) continue;
+      const parts = p.split("/");
+      let node = root;
+      for (let i = 0; i < parts.length - 1; i++) {
+        node = (node[parts[i]] ??= { name: parts[i], children: {} }).children;
+      }
+      node[parts[parts.length - 1]] = { name: parts[parts.length - 1], path: p, children: {} };
+    }
+    return root;
+  }, [state.notes, filter]);
+
+  const render = (n: Record<string, Node>, depth = 0): React.ReactNode =>
+    Object.values(n)
+      .sort((a, b) => (a.path ? 1 : 0) - (b.path ? 1 : 0) || a.name.localeCompare(b.name))
+      .map((n) =>
+        n.path ? (
+          <div
+            key={n.path}
+            className={`file ${state.current === n.path ? "active" : ""}`}
+            style={{ paddingLeft: 10 + depth * 14 }}
+            onClick={() => onOpen(n.path!)}
+          >
+            {base(n.path)}
+          </div>
+        ) : (
+          <div key={n.name}>
+            <div
+              className="folder"
+              style={{ paddingLeft: 10 + depth * 14 }}
+              onClick={() =>
+                setCollapsed((c) => {
+                  const s = new Set(c);
+                  s.has(n.name + depth) ? s.delete(n.name + depth) : s.add(n.name + depth);
+                  return s;
+                })
+              }
+            >
+              {collapsed.has(n.name + depth) ? "▸" : "▾"} {n.name}
+            </div>
+            {!collapsed.has(n.name + depth) && render(n.children, depth + 1)}
+          </div>
+        )
+      );
+
+  return (
+    <div className="side-body">
+      <input
+        className="filter"
+        placeholder="Filter files…"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
+      <button className="new-note" onClick={newNote}>+ New note</button>
+      <button className="new-note" onClick={async () => { const d = await api.daily(); open(d.path); }}>
+        ⌘ Daily note
+      </button>
+      {render(tree)}
+    </div>
+  );
+
+  async function newNote() {
+    const name = prompt("Note name (no .md):");
+    if (!name) return;
+    await api.write(`${name}.md`, `---\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${name.split("/").pop()}\n\n`);
+    refresh();
+    onOpen(`${name}.md`);
+  }
+
+  function open(p: string) { onOpen(p); }
+}
+
+function SearchPanel({ onOpen }: { onOpen: (p: string) => void }) {
+  const [q, setQ] = useState("");
+  const dq = useDebounce(q, 250);
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!dq.trim()) return setHits([]);
+    setBusy(true);
+    api.search(dq).then(setHits).catch(() => setHits([])).finally(() => setBusy(false));
+  }, [dq]);
+  return (
+    <div className="side-body">
+      <input className="filter" placeholder="Semantic + full-text search…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
+      {busy && <div className="hint">searching…</div>}
+      {hits.map((h, i) => (
+        <div key={i} className="hit" onClick={() => onOpen(h.path)}>
+          <div className="hit-path">{h.path}{h.heading ? ` › ${h.heading.split(" > ").pop()}` : ""}</div>
+          <div className="hit-snip">{h.snippet.replace(/\n+/g, " ").slice(0, 140)}</div>
+          <div className="hit-meta">{h.channels.join("+")}{h.dates[0] ? ` · ${h.dates[0]}` : ""}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TagsPanel({ onTag }: { onTag: (t: string) => void }) {
+  const [tags, setTags] = useState<{ tag: string; n: number }[]>([]);
+  useEffect(() => { api.tags().then(setTags); }, []);
+  return (
+    <div className="side-body">
+      {tags.map((t) => (
+        <div key={t.tag} className="tag-row" onClick={() => onTag(t.tag)}>
+          #{t.tag} <span className="muted">{t.n}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------- graph ----------------
+
+function GraphView({ onOpen }: { onOpen: (p: string) => void }) {
+  const { state } = useStore();
+  const [graph, setGraph] = useState<Graph | null>(null);
+  const [local, setLocal] = useState<string | null>(null);
+  useEffect(() => { api.graph().then(setGraph); }, []);
+  useEffect(() => { setLocal(state.current); }, [state.current]);
+
+  const { nodes, edges } = useMemo(() => {
+    if (!graph) return { nodes: [], edges: [] };
+    if (!local) return graph;
+    // local graph: current + 1 hop
+    const keep = new Set([local]);
+    for (const e of graph.edges) {
+      if (e.from === local) keep.add(e.to);
+      if (e.to === local) keep.add(e.from);
+    }
+    return {
+      nodes: graph.nodes.filter((n) => keep.has(n.id)),
+      edges: graph.edges.filter((e) => keep.has(e.from) && keep.has(e.to)),
+    };
+  }, [graph, local]);
+
+  return (
+    <div className="graph-wrap">
+      <div className="graph-bar">
+        <button onClick={() => setLocal(null)} className={local ? "" : "on"}>Global</button>
+        <button onClick={() => setLocal(state.current)} disabled={!state.current} className={local ? "on" : ""}>Local</button>
+        <span className="muted">{nodes.length} notes · {edges.length} links</span>
+      </div>
+      <ForceGraph nodes={nodes} edges={edges} current={local} onOpen={onOpen} />
+    </div>
+  );
+}
+
+interface GNode { id: string; title: string; x: number; y: number; vx: number; vy: number }
+
+function ForceGraph({ nodes, edges, current, onOpen }: { nodes: Graph["nodes"]; edges: Graph["edges"]; current: string | null; onOpen: (p: string) => void }) {
+  const ref = { canvas: null as HTMLCanvasElement | null };
+  const [, tick] = useState(0);
+  const stateRef = useRef<{ nodes: GNode[]; raf: number }>({ nodes: [], raf: 0 });
+
+  useEffect(() => {
+    const canvas = ref.canvas!;
+    const W = (canvas.width = canvas.parentElement!.clientWidth * devicePixelRatio);
+    const H = (canvas.height = canvas.parentElement!.clientHeight * devicePixelRatio);
+    const cx = W / 2, cy = H / 2;
+    const gnodes: GNode[] = nodes.map((n, i) => ({
+      ...n,
+      x: cx + 200 * Math.cos((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
+      y: cy + 200 * Math.sin((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
+      vx: 0, vy: 0,
+    }));
+    const idx = new Map(gnodes.map((n, i) => [n.id, i]));
+    let raf = 0;
+    const step = () => {
+      // forces: repulsion, spring edges, centering
+      for (const a of gnodes) {
+        for (const b of gnodes) {
+          if (a === b) continue;
+          const dx = a.x - b.x, dy = a.y - b.y;
+          const d2 = Math.max(dx * dx + dy * dy, 100);
+          const f = Math.min(30000 / d2, 4);
+          a.vx += (dx / Math.sqrt(d2)) * f;
+          a.vy += (dy / Math.sqrt(d2)) * f;
+        }
+        a.vx += (cx - a.x) * 0.0004 * W / 800;
+        a.vy += (cy - a.y) * 0.0004 * H / 800;
+      }
+      for (const e of edges) {
+        const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const f = (d - 160) * 0.002;
+        a.vx += dx * f; a.vy += dy * f;
+        b.vx -= dx * f; b.vy -= dy * f;
+      }
+      for (const n of gnodes) {
+        n.vx *= 0.85; n.vy *= 0.85;
+        n.x += n.vx; n.y += n.vy;
+      }
+      draw();
+      raf = requestAnimationFrame(step);
+    };
+    const draw = () => {
+      const ctx = canvas.getContext("2d")!;
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = getComputedStyle(canvas).getPropertyValue("--edge") || "#555";
+      ctx.lineWidth = devicePixelRatio;
+      for (const e of edges) {
+        const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
+        if (!a || !b) continue;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+      ctx.font = `${10 * devicePixelRatio}px -apple-system, sans-serif`;
+      for (const n of gnodes) {
+        const isCur = n.id === current;
+        ctx.fillStyle = isCur ? "#e06c75" : (getComputedStyle(canvas).getPropertyValue("--node") || "#61afef");
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, (isCur ? 7 : 4.5) * devicePixelRatio, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = getComputedStyle(canvas).getPropertyValue("--text") || "#ddd";
+        ctx.fillText(n.title.slice(0, 24), n.x + 8 * devicePixelRatio, n.y + 4 * devicePixelRatio);
+      }
+    };
+    step();
+    stateRef.current = { nodes: gnodes, raf };
+    const click = (e: MouseEvent) => {
+      const r = canvas.getBoundingClientRect();
+      const x = (e.clientX - r.left) * devicePixelRatio;
+      const y = (e.clientY - r.top) * devicePixelRatio;
+      let best: GNode | null = null, bd = 30 * devicePixelRatio;
+      for (const n of gnodes) {
+        const d = Math.hypot(n.x - x, n.y - y);
+        if (d < bd) { bd = d; best = n; }
+      }
+      if (best) onOpen(best.id);
+    };
+    canvas.addEventListener("click", click);
+    return () => { cancelAnimationFrame(raf); canvas.removeEventListener("click", click); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, edges, current]);
+
+  return <canvas ref={(c) => { ref.canvas = c; }} className="graph-canvas" />;
+}
+
+// ---------------- right panels ----------------
+
+function BacklinksPanel({ onOpen }: { onOpen: (p: string) => void }) {
+  const { state } = useStore();
+  const [rel, setRel] = useState<Related | null>(null);
+  useEffect(() => {
+    if (state.current) api.related(state.current).then(setRel).catch(() => setRel(null));
+  }, [state.current]);
+  if (!state.current) return <div className="hint">open a note</div>;
+  return (
+    <div className="side-body">
+      <h4>Backlinks</h4>
+      {rel?.backlinks.length ? rel.backlinks.map((b) => (
+        <div key={b} className="file" onClick={() => onOpen(b)}>{base(b)}</div>
+      )) : <div className="hint">none</div>}
+      <h4>Outlinks</h4>
+      {rel?.outlinks.map((o) => (
+        <div key={o} className="file" onClick={() => onOpen(o.endsWith(".md") ? o : `${o}.md`)}>{base(o)}</div>
+      ))}
+      <h4>Similar notes</h4>
+      {rel?.similar.length ? rel.similar.map((s) => (
+        <div key={s.path} className="file" onClick={() => onOpen(s.path)}>
+          {base(s.path)} <span className="muted">{s.score.toFixed(2)}</span>
+        </div>
+      )) : <div className="hint">needs embeddings</div>}
+    </div>
+  );
+}
+
+function OutlinePanel() {
+  const { state, dispatch } = useStore();
+  const [o, setO] = useState<Outline | null>(null);
+  useEffect(() => {
+    if (state.current) api.outline(state.current).then(setO).catch(() => setO(null));
+  }, [state.current]);
+  if (!o) return <div className="hint">open a note</div>;
+  return (
+    <div className="side-body">
+      <h4>{o.title}</h4>
+      {o.headings.map((h, i) => (
+        <div key={i} className="outline-item" style={{ paddingLeft: 6 + h.path.split(" > ").length * 10 }}>
+          {h.path.split(" > ").pop()} <span className="muted">{h.lines}</span>
+        </div>
+      ))}
+      <h4>Tags</h4>
+      <div>{o.tags.map((t) => <span key={t} className="tag-chip" onClick={() => dispatch({ type: "pane", pane: "search" })}>#{t}</span>)}</div>
+      <h4>Dates</h4>
+      <div className="muted">{o.dates.join(" · ") || "—"}</div>
+    </div>
+  );
+}
+
+function PropertiesPanel() {
+  const { state } = useStore();
+  const fm = parseFrontmatter(state.content);
+  if (!fm) return <div className="hint">no frontmatter</div>;
+  return (
+    <div className="side-body">
+      {Object.entries(fm).map(([k, v]) => (
+        <div key={k} className="prop-row">
+          <span className="prop-key">{k}</span>
+          <span className="prop-val">{Array.isArray(v) ? v.join(", ") : String(v)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------- AI panel ----------------
+
+function AIPanel({ onOpen }: { onOpen: (p: string) => void }) {
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ context: string; tokensUsed: number; hits: SearchHit[] } | null>(null);
+  const [entity, setEntity] = useState("");
+  const [tl, setTl] = useState<{ date: string; path: string; text: string }[] | null>(null);
+  return (
+    <div className="side-body">
+      <h4>Ask the vault</h4>
+      <input className="filter" placeholder="What do I know about…" value={q} onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && run()} />
+      <button className="new-note" onClick={run} disabled={busy}>{busy ? "…" : "Recall"}</button>
+      {result && (
+        <div className="ai-result">
+          <div className="muted">{result.tokensUsed} tokens · {result.hits.length} sources</div>
+          <pre className="ai-ctx">{result.context}</pre>
+        </div>
+      )}
+      <h4>Entity timeline</h4>
+      <input className="filter" placeholder="entity (e.g. Alice Chen)" value={entity} onChange={(e) => setEntity(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && api.timeline(entity).then(setTl)} />
+      {tl && (
+        <div className="ai-result">
+          {tl.map((t, i) => (
+            <div key={i} className="tl-row" onClick={() => onOpen(t.path)}>
+              <span className="muted">{t.date}</span> {t.path.split("/").pop()!.replace(".md", "")}
+              <div className="hit-snip">{t.text.slice(0, 120)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+  async function run() {
+    setBusy(true);
+    try { setResult(await api.recall(q)); } finally { setBusy(false); }
+  }
+}
+
+// ---------------- command palette ----------------
+
+function Palette({ onOpen, refresh }: { onOpen: (p: string) => void; refresh: () => void }) {
+  const { state, dispatch } = useStore();
+  const [q, setQ] = useState("");
+  const commands = useMemo(
+    () => [
+      { name: "Open daily note", run: async () => open((await api.daily()).path) },
+      { name: "New note…", run: () => dispatch({ type: "pane", pane: "files" }) },
+      { name: "Toggle preview", run: () => dispatch({ type: "togglePreview" }) },
+      { name: "Toggle theme", run: () => dispatch({ type: "theme", theme: state.theme === "dark" ? "light" : "dark" }) },
+      { name: "Rebuild index", run: async () => { await api.reindex(); refresh(); } },
+      { name: "Graph view", run: () => dispatch({ type: "pane", pane: "graph" }) },
+      ...state.notes.map((p) => ({ name: `Open ${p}`, run: () => onOpen(p) })),
+    ],
+    [state.notes, state.theme, dispatch, onOpen, refresh]
+  );
+  const filtered = useMemo(
+    () => (q ? commands.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())) : commands.slice(0, 30)),
+    [q, commands]
+  );
+  if (!state.paletteOpen) return null;
+  return (
+    <div className="palette-backdrop" onClick={() => dispatch({ type: "palette", open: false })}>
+      <div className="palette" onClick={(e) => e.stopPropagation()}>
+        <input autoFocus placeholder="Type a command or note name…" value={q} onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") dispatch({ type: "palette", open: false });
+            if (e.key === "Enter" && filtered[0]) { filtered[0].run(); dispatch({ type: "palette", open: false }); }
+          }} />
+        <div className="palette-list">
+          {filtered.slice(0, 12).map((c, i) => (
+            <div key={i} className="palette-item" onClick={() => { c.run(); dispatch({ type: "palette", open: false }); }}>
+              {c.name}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- preview ----------------
+
+function Preview({ content, onOpen }: { content: string; onOpen: (p: string) => void }) {
+  const html = useMemo(() => md.render(stripFrontmatter(content)), [content]);
+  const fm = parseFrontmatter(content);
+  return (
+    <div className="preview" onClick={(e) => {
+      const a = (e.target as HTMLElement).closest("a.wikilink") as HTMLElement | null;
+      if (a) {
+        e.preventDefault();
+        onOpen(decodeURIComponent(a.dataset.note || "") + ".md");
+      }
+    }}>
+      {fm && Object.keys(fm).length > 0 && (
+        <div className="fm-card">
+          {Object.entries(fm).map(([k, v]) => (
+            <div key={k} className="fm-row"><span>{k}</span><span>{Array.isArray(v) ? v.join(", ") : String(v)}</span></div>
+          ))}
+        </div>
+      )}
+      <div dangerouslySetInnerHTML={{ __html: html }} />
+    </div>
+  );
+}
+
+// ---------------- main ----------------
+
+function Main() {
+  const { state, dispatch } = useStore();
+  const [stats, setStats] = useState<Stats | null>(null);
+
+  const refreshNotes = useCallback(() => {
+    api.notes().then((r) => dispatch({ type: "notes", notes: r.notes }));
+  }, [dispatch]);
+
+  const open = useCallback(async (path: string) => {
+    const p = path.endsWith(".md") ? path : `${path}.md`;
+    try {
+      const n = await api.note(p);
+      dispatch({ type: "open", path: p, content: n.content });
+    } catch {
+      // create-on-open (Obsidian behavior for unresolved links)
+      const title = base(p);
+      await api.write(p, `# ${title}\n\n`);
+      refreshNotes();
+      const n = await api.note(p);
+      dispatch({ type: "open", path: p, content: n.content });
+    }
+  }, [dispatch, refreshNotes]);
+
+  const save = useCallback(async () => {
+    if (!state.current || state.saved) return;
+    await api.write(state.current, state.content);
+    dispatch({ type: "saved" });
+  }, [state.current, state.content, state.saved, dispatch]);
+
+  // autosave (debounced 1.5s)
+  const deb = useDebounce(state.content, 1500);
+  useEffect(() => { if (!state.saved) void save(); }, [deb]); // eslint-disable-line
+
+  useEffect(() => {
+    refreshNotes();
+    api.stats().then(setStats);
+    const t = setInterval(() => api.stats().then(setStats).catch(() => {}), 10_000);
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === "k") { e.preventDefault(); dispatch({ type: "palette", open: true }); }
+      if (mod && e.key === "p" && e.shiftKey === false && (e.target as HTMLElement).tagName !== "INPUT") { /* Cmd-P quick switch = palette too */ }
+      if (e.key === "Escape") dispatch({ type: "palette", open: false });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const icon = (p: typeof state.pane, ch: string, title: string) => (
+    <button key={p} className={`abar ${state.pane === p ? "on" : ""}`} title={title}
+      onClick={() => dispatch({ type: "pane", pane: p })}>{ch}</button>
+  );
+
+  return (
+    <div className={`app ${state.theme}`}>
+      <div className="activity">
+        {icon("files", "📄", "Files")}
+        {icon("search", "🔎", "Search")}
+        {icon("tags", "#", "Tags")}
+        {icon("graph", "◉", "Graph")}
+        {icon("ai", "✦", "Ask / AI")}
+        <div className="spacer" />
+        <button className="abar" title="Toggle theme" onClick={() => dispatch({ type: "theme", theme: state.theme === "dark" ? "light" : "dark" })}>
+          {state.theme === "dark" ? "☀" : "☾"}
+        </button>
+        <button className="abar" title="Command palette (⌘K)" onClick={() => dispatch({ type: "palette", open: true })}>⌘</button>
+      </div>
+
+      <div className="sidebar">
+        {state.pane === "files" && <FileTree onOpen={open} refresh={refreshNotes} />}
+        {state.pane === "search" && <SearchPanel onOpen={open} />}
+        {state.pane === "tags" && <TagsPanel onTag={(t) => { dispatch({ type: "pane", pane: "search" }); }} />}
+        {state.pane === "graph" && <GraphView onOpen={open} />}
+        {state.pane === "ai" && <AIPanel onOpen={open} />}
+      </div>
+
+      <div className="main">
+        {state.current ? (
+          <>
+            <div className="tabbar">
+              <span className="tab-title">{base(state.current)}{!state.saved ? " ●" : ""}</span>
+              <div className="spacer" />
+              <button onClick={() => dispatch({ type: "togglePreview" })}>{state.preview ? "Hide preview" : "Preview"}</button>
+              <button onClick={save}>Save ⌘S</button>
+            </div>
+            <div className="editor-wrap">
+              <div className="editor-col" style={{ width: state.preview ? "50%" : "100%" }}>
+                <Editor initial={state.content} notes={state.notes} dark={state.theme === "dark"}
+                  onChange={(t) => dispatch({ type: "edit", content: t })} onSave={save} onOpenNote={open} />
+              </div>
+              {state.preview && <div className="editor-col"><Preview content={state.content} onOpen={open} /></div>}
+            </div>
+          </>
+        ) : (
+          <div className="welcome">
+            <h1>Engram</h1>
+            <p>Local-first knowledge base + agent memory.</p>
+            <p className="muted">⌘K command palette · open or create a note from the sidebar</p>
+          </div>
+        )}
+      </div>
+
+      <div className="rightbar">
+        <div className="rtabs">
+          {(["backlinks", "outline", "properties"] as const).map((p) => (
+            <button key={p} className={state.rightPane === p ? "on" : ""}
+              onClick={() => dispatch({ type: "right", pane: p })}>{p[0].toUpperCase() + p.slice(1)}</button>
+          ))}
+        </div>
+        {state.rightPane === "backlinks" && <BacklinksPanel onOpen={open} />}
+        {state.rightPane === "outline" && <OutlinePanel />}
+        {state.rightPane === "properties" && <PropertiesPanel />}
+      </div>
+
+      <div className="statusbar">
+        <span>{state.current ?? "no note"}</span>
+        <span className="spacer" />
+        {stats && <span>{stats.files} notes · {stats.chunks} chunks · {stats.embedded} embedded · {stats.links} links</span>}
+      </div>
+
+      <Palette onOpen={open} refresh={refreshNotes} />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <StoreProvider>
+      <Main />
+    </StoreProvider>
+  );
+}

@@ -91,7 +91,8 @@ let backendOrder: string[] | null = null;
 async function resolveOrder(): Promise<string[]> {
   if (backendOrder) return backendOrder;
   const want = (process.env.ENGRAM_EMBED_BACKEND || "auto").toLowerCase();
-  if (want === "ollama") backendOrder = ["ollama"];
+  if (want === "none" || want === "off") backendOrder = [];
+  else if (want === "ollama") backendOrder = ["ollama"];
   else if (want === "transformers") backendOrder = ["transformers"];
   else backendOrder = (await ollamaUp()) ? ["ollama", "transformers"] : ["transformers"];
   return backendOrder;

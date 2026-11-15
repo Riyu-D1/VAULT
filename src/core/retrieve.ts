@@ -1,6 +1,6 @@
 import type { EngramDB, ChunkRow } from "./db.js";
 import { embedQuery } from "./embed.js";
-import { countTokens } from "./parse.js";
+import { countTokens, splitSections } from "./parse.js";
 
 export interface RecallOptions {
   budgetTokens?: number;
@@ -362,23 +362,33 @@ export function readSection(
   path: string,
   section?: string
 ): { text: string; headingPath?: string; startLine?: number; endLine?: number } | null {
-  if (!section) {
-    const f = db.getFile(path);
-    return f ? { text: readFullNote(db, path) } : null;
-  }
-  const rows = db.db
-    .prepare("SELECT * FROM chunks WHERE path=? ORDER BY seq")
-    .all(path) as ChunkRow[];
+  if (!db.getFile(path)) return null;
+  if (!section) return { text: readFullNote(db, path) };
+  // sections can merge into packed chunks — re-split the note body for accuracy
+  const secs = splitSections(readFullNote(db, path));
   const want = section.toLowerCase();
-  const row =
-    rows.find((r) => r.heading_path.toLowerCase().split(" > ").pop() === want) ??
-    rows.find((r) => r.heading_path.toLowerCase().includes(want));
-  if (!row) return null;
+  const i = secs.findIndex(
+    (s) =>
+      s.headingPath[s.headingPath.length - 1]?.toLowerCase() === want ||
+      s.headingPath.join(" > ").toLowerCase() === want
+  );
+  const fi = i === -1 ? secs.findIndex((s) => s.headingPath.join(" > ").toLowerCase().includes(want)) : i;
+  if (fi === -1) return null;
+  // include this section plus any nested subsections
+  const base = secs[fi];
+  let end = secs.length;
+  for (let j = fi + 1; j < secs.length; j++) {
+    if (secs[j].level <= base.level && secs[j].headingPath.length <= base.headingPath.length) {
+      end = j;
+      break;
+    }
+  }
+  const picked = secs.slice(fi, end);
   return {
-    text: row.text,
-    headingPath: row.heading_path,
-    startLine: row.start_line,
-    endLine: row.end_line,
+    text: picked.map((s) => s.text).join("\n\n"),
+    headingPath: base.headingPath.join(" > "),
+    startLine: base.startLine,
+    endLine: picked[picked.length - 1].endLine,
   };
 }
 

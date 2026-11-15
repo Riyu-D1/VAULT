@@ -1,0 +1,317 @@
+// Benchmark runner. Usage:
+//   npx tsx bench/run.ts --dataset lme_s --system engram --budget 3000 \
+//       --answer qwen2.5:7b --judge qwen2.5:7b --stride 5 [--limit 20] [--resume]
+//
+// Datasets: lme_s | lme_oracle | locomo
+// Systems:  engram | engram-bm25 | engram-vec | naive-rag | naive-fts |
+//           fullctx | oracle | hindsight
+//
+// Output: bench/out/<run>.jsonl (one line/question, resumable) + summary print.
+
+import { parseArgs } from "node:util";
+import { existsSync, readFileSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { VaultIndexer } from "../src/core/index.js";
+import { loadLongMemEval, loadLocomo, lmeDate } from "./lib/datasets.js";
+import type { LmeItem } from "./lib/datasets.js";
+import { vaultFromLme, vaultFromLocomo, indexVault } from "./lib/ingest.js";
+import {
+  lmeAnswerPrompt,
+  lmeJudgePrompt,
+  locomoAnswerPrompt,
+  locomoJudgePrompt,
+  f1,
+  judge,
+} from "./lib/judge.js";
+import { ollamaChat, countTokens } from "./lib/llm.js";
+import { SYSTEMS, type CtxResult } from "./lib/systems.js";
+
+const BENCH = dirname(fileURLToPath(import.meta.url));
+const WORK = join(BENCH, "work");
+const OUT = join(BENCH, "out");
+
+const { values: args } = parseArgs({
+  options: {
+    dataset: { type: "string", default: "lme_s" },
+    system: { type: "string", default: "engram" },
+    budget: { type: "string", default: "3000" },
+    answer: { type: "string", default: "qwen2.5:7b" },
+    judge: { type: "string", default: "qwen2.5:7b" },
+    stride: { type: "string", default: "1" },
+    offset: { type: "string", default: "0" },
+    limit: { type: "string" },
+    concurrency: { type: "string", default: "1" },
+    resume: { type: "boolean", default: true },
+    tag: { type: "string" },
+  },
+});
+
+const budget = +args.budget!;
+const stride = +args.stride!;
+const offset = +args.offset!;
+const limit = args.limit ? +args.limit : Infinity;
+const runName = args.tag ?? `${args.dataset}_${args.system}_b${budget}_${args.answer!.replace(/[:/]/g, "-")}`;
+const outFile = join(OUT, `${runName}.jsonl`);
+
+interface Rec {
+  qid: string;
+  type: string;
+  correct: boolean;
+  f1: number;
+  hypothesis: string;
+  answer: string;
+  ctxTokens: number;
+  promptTokens: number;
+  retrievalMs: number;
+  answerMs: number;
+  nItems: number;
+}
+
+function doneIds(): Set<string> {
+  const s = new Set<string>();
+  if (args.resume && existsSync(outFile)) {
+    for (const line of readFileSync(outFile, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        s.add(JSON.parse(line).qid);
+      } catch {
+        /* partial line */
+      }
+    }
+  }
+  return s;
+}
+
+function record(rec: Rec) {
+  appendFileSync(outFile, JSON.stringify(rec) + "\n");
+}
+
+async function withVault<T>(dir: string, embed: boolean, fn: (idx: VaultIndexer) => Promise<T>): Promise<T> {
+  const idx = await indexVault(dir, embed);
+  try {
+    return await fn(idx);
+  } finally {
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------------- LongMemEval ----------------
+
+function lmeContextText(item: LmeItem, mode: "full" | "oracle"): string {
+  const parts: string[] = [];
+  item.haystack_sessions.forEach((session, i) => {
+    const sid = item.haystack_session_ids[i];
+    if (mode === "oracle" && !item.answer_session_ids.includes(sid)) return;
+    const date = item.haystack_dates[i];
+    const body = session.map((t) => `${t.role}: ${t.content}`).join("\n");
+    parts.push(`Session Date: ${date}\n${body}`);
+  });
+  return parts.join("\n\n");
+}
+
+async function runLme() {
+  const data = loadLongMemEval(args.dataset === "lme_oracle" ? "oracle" : "s");
+  const done = doneIds();
+  const items = data.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
+  const todo = items.filter((it) => !done.has(it.question_id));
+  console.log(`[${runName}] ${todo.length} questions to run (of ${items.length} selected)`);
+  const system = SYSTEMS[args.system!];
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(WORK, { recursive: true });
+
+  let n = 0;
+  for (const item of todo) {
+    const t0 = Date.now();
+    const isAbs = item.question_id.endsWith("_abs");
+    const now = lmeDate(item.question_date);
+    try {
+      if (args.system === "fullctx" || args.system === "oracle" || args.system === "hindsight") {
+        await runLmeExternal(item, now, isAbs);
+      } else {
+        const dir = vaultFromLme(WORK, item);
+        await withVault(dir, true, async (idx) => {
+          const ctx = await system.getContext(idx, item.question, {
+            now,
+            questionDate: item.question_date,
+            budgetTokens: budget,
+          });
+          await answerAndJudge(item, now, isAbs, ctx);
+        });
+      }
+    } catch (e) {
+      record({
+        qid: item.question_id,
+        type: item.question_type,
+        correct: false,
+        f1: 0,
+        hypothesis: `ERROR: ${String(e).slice(0, 200)}`,
+        answer: item.answer,
+        ctxTokens: 0,
+        promptTokens: 0,
+        retrievalMs: 0,
+        answerMs: 0,
+        nItems: 0,
+      });
+      console.error(`  ${item.question_id}: ${String(e).slice(0, 160)}`);
+    }
+    n++;
+    if (n % 5 === 0 || n === todo.length) {
+      console.log(`  [${n}/${todo.length}] elapsed ${Math.round((Date.now() - t0) / 1000)}s last`);
+    }
+  }
+}
+
+async function runLmeExternal(item: LmeItem, now: Date, isAbs: boolean) {
+  let ctx: CtxResult;
+  if (args.system === "fullctx") {
+    const t0 = Date.now();
+    const text = lmeContextText(item, args.dataset === "lme_oracle" ? "oracle" : "full");
+    ctx = { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+  } else if (args.system === "oracle") {
+    const t0 = Date.now();
+    const text = lmeContextText(item, "oracle");
+    ctx = { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+  } else {
+    // hindsight REST
+    ctx = await hindsightCtx(item, budget);
+  }
+  await answerAndJudge(item, now, isAbs, ctx);
+}
+
+function trimToBudget(text: string, maxTokens: number): string {
+  if (countTokens(text) <= maxTokens) return text;
+  // truncate oldest sessions: keep the tail of the formatted history
+  const parts = text.split("\n\nSession Date: ");
+  const kept: string[] = [parts[0].startsWith("Session Date:") ? "" : parts.shift()!];
+  let used = 0;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const t = countTokens(parts[i]);
+    if (used + t > maxTokens) break;
+    kept.push(parts[i]);
+    used += t;
+  }
+  kept.reverse();
+  return kept.join("\n\nSession Date: ");
+}
+
+// Hindsight REST adapter: one memory bank per question, retain each session,
+// then recall(question) under the same token budget.
+const HINDSIGHT = process.env.HINDSIGHT_URL || "http://localhost:8888";
+async function hindsightCtx(item: LmeItem, budget: number): Promise<CtxResult> {
+  const bank = `lme-${item.question_id}`.replace(/[^a-zA-Z0-9-]/g, "-").slice(0, 60);
+  const t0 = Date.now();
+  for (let i = 0; i < item.haystack_sessions.length; i++) {
+    const session = item.haystack_sessions[i];
+    const date = item.haystack_dates[i];
+    const content = `Session date: ${date}\n` + session.map((t) => `${t.role}: ${t.content}`).join("\n");
+    await fetch(`${HINDSIGHT}/v1/default/banks/${encodeURIComponent(bank)}/memories`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content, timestamp: date }),
+    });
+  }
+  const r = await fetch(
+    `${HINDSIGHT}/v1/default/banks/${encodeURIComponent(bank)}/memories/recall?query=${encodeURIComponent(item.question)}&budget_tokens=${budget}`
+  );
+  const j = (await r.json()) as { results?: { text: string }[] };
+  const context = (j.results ?? []).map((x) => x.text).join("\n\n");
+  return { context, tokens: countTokens(context), ms: Date.now() - t0, nItems: j.results?.length ?? 0 };
+}
+
+async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: CtxResult) {
+  const prompt = lmeAnswerPrompt(ctx.context, item.question_date, item.question);
+  const ans = await ollamaChat(prompt, {
+    model: args.answer!,
+    numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+    maxTokens: 512,
+  });
+  const jp = lmeJudgePrompt(item.question_type, item.question, item.answer, ans.text, isAbs);
+  const jr = await judge(jp, args.judge!);
+  const f = f1(ans.text, item.answer);
+  record({
+    qid: item.question_id,
+    type: item.question_type + (isAbs ? "/abs" : ""),
+    correct: jr.correct,
+    f1: +f.toFixed(3),
+    hypothesis: ans.text.slice(0, 2000),
+    answer: String(item.answer).slice(0, 1000),
+    ctxTokens: ctx.tokens,
+    promptTokens: ans.promptTokens,
+    retrievalMs: ctx.ms,
+    answerMs: ans.ms,
+    nItems: ctx.nItems ?? 0,
+  });
+  console.log(
+    `  ${item.question_id} ${jr.correct ? "PASS" : "fail"} ctx=${ctx.tokens}t ret=${ctx.ms}ms ans=${ans.ms}ms`
+  );
+}
+
+// ---------------- LoCoMo ----------------
+
+async function runLocomo() {
+  const convs = loadLocomo();
+  const done = doneIds();
+  const system = SYSTEMS[args.system!]!;
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(WORK, { recursive: true });
+
+  for (const conv of convs) {
+    const qas = conv.qa
+      .filter((q) => q.category >= 1 && q.category <= 4)
+      .filter((_, i) => (i + offset) % stride === 0)
+      .slice(0, limit);
+    const todo = qas.filter((_, i) => !done.has(`${conv.sample_id}#${i}`));
+    if (!todo.length) continue;
+    console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
+    const dir = vaultFromLocomo(WORK, conv);
+    await withVault(dir, true, async (idx) => {
+      let i = 0;
+      for (const qa of todo) {
+        const qid = `${conv.sample_id}#${i++}`;
+        const t0 = Date.now();
+        try {
+          const ctx = await system.getContext(idx, qa.question, { budgetTokens: budget });
+          const prompt = locomoAnswerPrompt(ctx.context, qa.question);
+          const ans = await ollamaChat(prompt, {
+            model: args.answer!,
+            numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+            maxTokens: 256,
+          });
+          const ref = qa.answer ?? qa.adversarial_answer ?? "";
+          const jr = await judge(locomoJudgePrompt(qa.question, ref, ans.text), args.judge!);
+          record({
+            qid,
+            type: `cat${qa.category}`,
+            correct: jr.correct,
+            f1: +f1(ans.text, ref).toFixed(3),
+            hypothesis: ans.text.slice(0, 2000),
+            answer: ref.slice(0, 1000),
+            ctxTokens: ctx.tokens,
+            promptTokens: ans.promptTokens,
+            retrievalMs: ctx.ms,
+            answerMs: ans.ms,
+            nItems: ctx.nItems ?? 0,
+          });
+          if (i % 10 === 0) console.log(`  ${i} done (${Math.round((Date.now() - t0) / 1000)}s/q)`);
+        } catch (e) {
+          console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
+          record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
+        }
+      }
+    });
+  }
+}
+
+async function main() {
+  const t0 = Date.now();
+  if (!args.system) throw new Error("--system required");
+  if (!SYSTEMS[args.system] && !["fullctx", "oracle", "hindsight"].includes(args.system))
+    throw new Error(`unknown system ${args.system}; have ${Object.keys(SYSTEMS).join(",")}, fullctx, oracle, hindsight`);
+  if (args.dataset === "locomo") await runLocomo();
+  else await runLme();
+  console.log(`done in ${Math.round((Date.now() - t0) / 1000)}s → ${outFile}`);
+}
+
+await main();

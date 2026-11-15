@@ -107,7 +107,7 @@ function extractLinksAndTags(body: string): { links: ParsedLink[]; tags: string[
 }
 
 /** Split body into heading-delimited sections preserving breadcrumbs. */
-function splitSections(body: string): ParsedSection[] {
+export function splitSections(body: string): ParsedSection[] {
   const sections: ParsedSection[] = [];
   const stack: { level: number; title: string }[] = [];
   let cur: { headingPath: string[]; level: number; lines: string[]; startLine: number } = {
