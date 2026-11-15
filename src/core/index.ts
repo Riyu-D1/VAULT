@@ -260,6 +260,7 @@ export class VaultIndexer {
   async embedPending(limit = Infinity): Promise<number> {
     let done = 0;
     while (done < limit) {
+      if (!this.db.db.open) break;
       const batch = this.db.chunksNeedingEmbeddings(Math.min(64, limit - done));
       if (!batch.length) break;
       const vecs = await embed(batch.map((b) => b.text));
@@ -273,7 +274,7 @@ export class VaultIndexer {
         this.onProgress({ phase: "embed", done, total: done + batch.length });
     }
     // mark files fully embedded
-    if (this.db.hasVecTable()) {
+    if (this.db.db.open && this.db.hasVecTable()) {
       this.db.db.exec(`UPDATE files SET embedded=1 WHERE NOT EXISTS (
         SELECT 1 FROM chunks c WHERE c.path=files.path AND
         NOT EXISTS (SELECT 1 FROM chunks_vec v WHERE v.chunk_id=c.id))`);
@@ -282,11 +283,13 @@ export class VaultIndexer {
   }
 
   queueEmbed() {
-    if (this.embedding) return;
+    if (this.embedding || !this.db.db.open) return;
     this.embedding = true;
     void (async () => {
       try {
         await this.embedPending();
+      } catch {
+        // vault may close mid-embed — nothing to do
       } finally {
         this.embedding = false;
       }

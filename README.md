@@ -31,6 +31,10 @@ Open http://localhost:7123 — file browser, CodeMirror editor with
 `[[wikilink]]` autocomplete, live preview, backlinks, graph, semantic search,
 daily notes, command palette (`⌘K`), dark mode.
 
+| Editor + preview | Graph |
+|---|---|
+| ![editor](docs/shots/editor.png) | ![graph](docs/shots/graph.png) |
+
 ## Connect an AI agent
 
 Engram speaks MCP over **stdio** and **HTTP** (`/mcp`).

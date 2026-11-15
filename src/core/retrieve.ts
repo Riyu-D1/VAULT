@@ -227,6 +227,52 @@ function trimToTokens(text: string, max: number): string {
   return s.trimEnd() + " …";
 }
 
+/**
+ * Snippet extraction: when a chunk exceeds the snippet budget, keep the window
+ * with the densest cluster of query-term matches rather than always the head —
+ * otherwise answers buried mid-chunk never reach the agent (Obsidian-style
+ * search results do the same).
+ */
+function bestWindow(text: string, terms: string[], maxTok: number): string {
+  if (countTokens(text) <= maxTok) return text;
+  const maxChars = maxTok * 4;
+  const lower = text.toLowerCase();
+  const offs: number[] = [];
+  for (const t of terms) {
+    let i = lower.indexOf(t);
+    while (i !== -1) {
+      offs.push(i);
+      i = lower.indexOf(t, i + t.length);
+    }
+  }
+  if (!offs.length) return trimToTokens(text, maxTok);
+  offs.sort((a, b) => a - b);
+  const leadIn = Math.floor(maxChars * 0.3);
+  let bestStart = 0;
+  let bestScore = -1;
+  // two-pointer over sorted match offsets: for each match as anchor, score the window
+  let lo = 0;
+  for (let hi = 0; hi < offs.length; hi++) {
+    const start = Math.max(0, Math.min(offs[hi] - leadIn, text.length - maxChars));
+    while (lo <= hi && offs[lo] < start) lo++;
+    if (hi - lo + 1 > bestScore) {
+      bestScore = hi - lo + 1;
+      bestStart = start;
+    }
+  }
+  // snap start to a nearby line boundary for readability
+  const nl = text.lastIndexOf("\n", bestStart + 80);
+  if (nl >= bestStart) bestStart = nl + 1;
+  let end = bestStart + maxChars;
+  const endNl = text.indexOf("\n", end - 120);
+  if (endNl !== -1 && endNl < end) end = endNl;
+  let s = text.slice(bestStart, end);
+  while (countTokens(s) > maxTok && s.length > 40) s = s.slice(0, Math.floor(s.length * 0.9));
+  const prefix = bestStart > 0 ? "… " : "";
+  const suffix = end < text.length ? " …" : "";
+  return prefix + s.trim() + suffix;
+}
+
 export async function search(
   db: EngramDB,
   query: string,
@@ -271,6 +317,7 @@ function packHits(
   const snipTok = opts.snippetTokens ?? 180;
   const ids = new Set<number>([...channels.bm25.keys(), ...vec.keys(), ...channels.graph.keys()]);
   if (!ids.size) return [];
+  const terms = queryTerms(query);
   const rows = db.db
     .prepare(`SELECT * FROM chunks WHERE id IN (${[...ids].map(() => "?").join(",")})`)
     .all(...ids) as ChunkRow[];
@@ -303,7 +350,6 @@ function packHits(
       s *= 1 + Math.max(0, 0.2 - ageDays / 365);
     }
     // title/tag boosts
-    const terms = queryTerms(query);
     const tl = chunk.path.toLowerCase() + " " + chunk.heading_path.toLowerCase();
     if (terms.some((t) => tl.includes(t))) s *= 1.35;
     return { chunk, score: s, chans, dates };
@@ -316,7 +362,7 @@ function packHits(
   for (const { chunk, score, chans, dates } of scored) {
     const n = perFile.get(chunk.path) ?? 0;
     if (n >= 2 && hits.length >= 6) continue;
-    const snippet = trimToTokens(chunk.text, snipTok);
+    const snippet = bestWindow(chunk.text, terms, snipTok);
     const t = countTokens(snippet) + 24; // +citation overhead
     if (used + t > budget && hits.length > 0) break;
     used += t;

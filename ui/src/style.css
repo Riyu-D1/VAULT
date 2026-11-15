@@ -91,7 +91,7 @@ button, input { font-family: inherit; font-size: inherit; }
 .graph-bar { display: flex; gap: 8px; align-items: center; padding: 6px; border-bottom: 1px solid var(--border); }
 .graph-bar button { background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
 .graph-bar button.on { border-color: var(--accent); color: var(--accent); }
-.graph-canvas { flex: 1; width: 100%; }
+.graph-canvas { flex: 1; min-height: 0; width: 100%; display: block; }
 
 .ai-result { margin-top: 8px; }
 .ai-ctx { white-space: pre-wrap; font-size: 11px; background: var(--bg3); padding: 8px; border-radius: 6px; max-height: 300px; overflow-y: auto; }

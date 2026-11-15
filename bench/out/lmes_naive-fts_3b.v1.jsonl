@@ -1,0 +1,1 @@
+{"qid":"e47becba","type":"single-session-user","correct":true,"f1":0.25,"hypothesis":"Based on the chat history provided, you graduated with a degree in Business Administration.","answer":"Business Administration","ctxTokens":2918,"promptTokens":3215,"retrievalMs":6,"answerMs":880238,"nItems":8}

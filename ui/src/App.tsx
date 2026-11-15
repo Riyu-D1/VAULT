@@ -178,81 +178,89 @@ function GraphView({ onOpen }: { onOpen: (p: string) => void }) {
 interface GNode { id: string; title: string; x: number; y: number; vx: number; vy: number }
 
 function ForceGraph({ nodes, edges, current, onOpen }: { nodes: Graph["nodes"]; edges: Graph["edges"]; current: string | null; onOpen: (p: string) => void }) {
-  const ref = { canvas: null as HTMLCanvasElement | null };
-  const [, tick] = useState(0);
-  const stateRef = useRef<{ nodes: GNode[]; raf: number }>({ nodes: [], raf: 0 });
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
-    const canvas = ref.canvas!;
-    const W = (canvas.width = canvas.parentElement!.clientWidth * devicePixelRatio);
-    const H = (canvas.height = canvas.parentElement!.clientHeight * devicePixelRatio);
+    const canvas = canvasRef.current!;
+    // canvas is flex-sized by CSS; bitmap follows its own laid-out size
+    const W = Math.max(200, canvas.clientWidth);
+    const H = Math.max(200, canvas.clientHeight);
+    const dpr = devicePixelRatio || 1;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    const ctx = canvas.getContext("2d")!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const cx = W / 2, cy = H / 2;
+    const spawn = Math.min(W, H) * 0.35;
     const gnodes: GNode[] = nodes.map((n, i) => ({
       ...n,
-      x: cx + 200 * Math.cos((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
-      y: cy + 200 * Math.sin((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
+      x: cx + spawn * Math.cos((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
+      y: cy + spawn * Math.sin((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
       vx: 0, vy: 0,
     }));
     const idx = new Map(gnodes.map((n, i) => [n.id, i]));
     let raf = 0;
+    const styles = getComputedStyle(canvas);
+    const cEdge = styles.getPropertyValue("--edge") || "#555";
+    const cNode = styles.getPropertyValue("--node") || "#61afef";
+    const cText = styles.getPropertyValue("--text") || "#ddd";
+    const draw = () => {
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = cEdge;
+      ctx.lineWidth = 1;
+      for (const e of edges) {
+        const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
+        if (!a || !b) continue;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+      ctx.font = "10px -apple-system, sans-serif";
+      for (const n of gnodes) {
+        const isCur = n.id === current;
+        ctx.fillStyle = isCur ? "#e06c75" : cNode;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, isCur ? 7 : 4.5, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = cText;
+        ctx.fillText(n.title.slice(0, 24), n.x + 8, n.y + 4);
+      }
+    };
     const step = () => {
-      // forces: repulsion, spring edges, centering
       for (const a of gnodes) {
         for (const b of gnodes) {
           if (a === b) continue;
           const dx = a.x - b.x, dy = a.y - b.y;
-          const d2 = Math.max(dx * dx + dy * dy, 100);
-          const f = Math.min(30000 / d2, 4);
+          const d2 = Math.max(dx * dx + dy * dy, 400);
+          const f = Math.min(900 / d2, 0.35);
           a.vx += (dx / Math.sqrt(d2)) * f;
           a.vy += (dy / Math.sqrt(d2)) * f;
         }
-        a.vx += (cx - a.x) * 0.0004 * W / 800;
-        a.vy += (cy - a.y) * 0.0004 * H / 800;
+        a.vx += (cx - a.x) * 0.0006;
+        a.vy += (cy - a.y) * 0.0006;
       }
       for (const e of edges) {
         const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
         if (!a || !b) continue;
         const dx = b.x - a.x, dy = b.y - a.y;
         const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        const f = (d - 160) * 0.002;
-        a.vx += dx * f; a.vy += dy * f;
-        b.vx -= dx * f; b.vy -= dy * f;
+        // normalized direction × spring magnitude — otherwise ±700px offsets
+        // inject hundreds of px/frame of velocity and the sim explodes to NaN
+        const f = (d - 120) * 0.002;
+        a.vx += (dx / d) * f; a.vy += (dy / d) * f;
+        b.vx -= (dx / d) * f; b.vy -= (dy / d) * f;
       }
       for (const n of gnodes) {
-        n.vx *= 0.85; n.vy *= 0.85;
+        n.vx *= 0.86; n.vy *= 0.86;
         n.x += n.vx; n.y += n.vy;
       }
       draw();
       raf = requestAnimationFrame(step);
     };
-    const draw = () => {
-      const ctx = canvas.getContext("2d")!;
-      ctx.clearRect(0, 0, W, H);
-      ctx.strokeStyle = getComputedStyle(canvas).getPropertyValue("--edge") || "#555";
-      ctx.lineWidth = devicePixelRatio;
-      for (const e of edges) {
-        const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
-        if (!a || !b) continue;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      }
-      ctx.font = `${10 * devicePixelRatio}px -apple-system, sans-serif`;
-      for (const n of gnodes) {
-        const isCur = n.id === current;
-        ctx.fillStyle = isCur ? "#e06c75" : (getComputedStyle(canvas).getPropertyValue("--node") || "#61afef");
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, (isCur ? 7 : 4.5) * devicePixelRatio, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.fillStyle = getComputedStyle(canvas).getPropertyValue("--text") || "#ddd";
-        ctx.fillText(n.title.slice(0, 24), n.x + 8 * devicePixelRatio, n.y + 4 * devicePixelRatio);
-      }
-    };
     step();
-    stateRef.current = { nodes: gnodes, raf };
     const click = (e: MouseEvent) => {
       const r = canvas.getBoundingClientRect();
-      const x = (e.clientX - r.left) * devicePixelRatio;
-      const y = (e.clientY - r.top) * devicePixelRatio;
-      let best: GNode | null = null, bd = 30 * devicePixelRatio;
+      const x = e.clientX - r.left;
+      const y = e.clientY - r.top;
+      let best: GNode | null = null, bd = 30;
       for (const n of gnodes) {
         const d = Math.hypot(n.x - x, n.y - y);
         if (d < bd) { bd = d; best = n; }
@@ -264,7 +272,7 @@ function ForceGraph({ nodes, edges, current, onOpen }: { nodes: Graph["nodes"]; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes, edges, current]);
 
-  return <canvas ref={(c) => { ref.canvas = c; }} className="graph-canvas" />;
+  return <canvas ref={canvasRef} className="graph-canvas" />;
 }
 
 // ---------------- right panels ----------------
@@ -514,13 +522,15 @@ function Main() {
       </div>
 
       <div className="sidebar">
-        {state.pane === "files" && <FileTree onOpen={open} refresh={refreshNotes} />}
         {state.pane === "search" && <SearchPanel onOpen={open} />}
         {state.pane === "tags" && <TagsPanel onTag={(t) => { dispatch({ type: "pane", pane: "search" }); }} />}
-        {state.pane === "graph" && <GraphView onOpen={open} />}
         {state.pane === "ai" && <AIPanel onOpen={open} />}
+        {(state.pane === "files" || state.pane === "graph") && <FileTree onOpen={open} refresh={refreshNotes} />}
       </div>
 
+      {state.pane === "graph" ? (
+        <div className="main"><GraphView onOpen={open} /></div>
+      ) : (
       <div className="main">
         {state.current ? (
           <>
@@ -546,6 +556,7 @@ function Main() {
           </div>
         )}
       </div>
+      )}
 
       <div className="rightbar">
         <div className="rtabs">

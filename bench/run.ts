@@ -131,7 +131,9 @@ async function runLme() {
         await runLmeExternal(item, now, isAbs);
       } else {
         const dir = vaultFromLme(WORK, item);
-        await withVault(dir, true, async (idx) => {
+        // naive-fts and bm25 ablation never touch vectors — skip embeddings
+        const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
+        await withVault(dir, needsVec, async (idx) => {
           const ctx = await system.getContext(idx, item.question, {
             now,
             questionDate: item.question_date,
@@ -266,7 +268,8 @@ async function runLocomo() {
     if (!todo.length) continue;
     console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
     const dir = vaultFromLocomo(WORK, conv);
-    await withVault(dir, true, async (idx) => {
+    const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
+    await withVault(dir, needsVec, async (idx) => {
       let i = 0;
       for (const qa of todo) {
         const qid = `${conv.sample_id}#${i++}`;

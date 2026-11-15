@@ -20,8 +20,8 @@
     "ui:build": "npm --prefix ui run build"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2",
     "@hono/node-server": "^1.19.7",
+    "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^13.2.0",
     "chokidar": "^4.0.3",
@@ -32,6 +32,7 @@
     "sqlite-vec": "^0.1.9"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.0.0",
     "tsup": "^8.5.0",
