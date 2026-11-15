@@ -13,8 +13,8 @@ import { existsSync, readFileSync, appendFileSync, mkdirSync, rmSync } from "nod
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VaultIndexer } from "../src/core/index.js";
-import { loadLongMemEval, loadLocomo, lmeDate } from "./lib/datasets.js";
-import type { LmeItem } from "./lib/datasets.js";
+import { loadLongMemEval, loadLocomo, lmeDate, locomoSessions } from "./lib/datasets.js";
+import type { LmeItem, LocomoConv } from "./lib/datasets.js";
 import { vaultFromLme, vaultFromLocomo, indexVault } from "./lib/ingest.js";
 import {
   lmeAnswerPrompt,
@@ -267,37 +267,22 @@ async function runLocomo() {
     const todo = qas.filter((_, i) => !done.has(`${conv.sample_id}#${i}`));
     if (!todo.length) continue;
     console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
+    // external systems (fullctx) read the raw conversation; indexed systems get a vault
+    if (!system) {
+      for (const qa of todo) {
+        const qid = `${conv.sample_id}#${qas.indexOf(qa)}`;
+        await answerLocomo(conv, qid, qa, fullLocomoCtx(conv));
+      }
+      continue;
+    }
     const dir = vaultFromLocomo(WORK, conv);
     const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
     await withVault(dir, needsVec, async (idx) => {
-      let i = 0;
       for (const qa of todo) {
-        const qid = `${conv.sample_id}#${i++}`;
-        const t0 = Date.now();
+        const qid = `${conv.sample_id}#${qas.indexOf(qa)}`; // stable across resumes
         try {
           const ctx = await system.getContext(idx, qa.question, { budgetTokens: budget });
-          const prompt = locomoAnswerPrompt(ctx.context, qa.question);
-          const ans = await ollamaChat(prompt, {
-            model: args.answer!,
-            numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
-            maxTokens: 256,
-          });
-          const ref = qa.answer ?? qa.adversarial_answer ?? "";
-          const jr = await judge(locomoJudgePrompt(qa.question, ref, ans.text), args.judge!);
-          record({
-            qid,
-            type: `cat${qa.category}`,
-            correct: jr.correct,
-            f1: +f1(ans.text, ref).toFixed(3),
-            hypothesis: ans.text.slice(0, 2000),
-            answer: ref.slice(0, 1000),
-            ctxTokens: ctx.tokens,
-            promptTokens: ans.promptTokens,
-            retrievalMs: ctx.ms,
-            answerMs: ans.ms,
-            nItems: ctx.nItems ?? 0,
-          });
-          if (i % 10 === 0) console.log(`  ${i} done (${Math.round((Date.now() - t0) / 1000)}s/q)`);
+          await answerLocomo(conv, qid, qa, ctx);
         } catch (e) {
           console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
           record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
@@ -306,6 +291,42 @@ async function runLocomo() {
     });
   }
 }
+
+function fullLocomoCtx(conv: LocomoConv): CtxResult {
+  const t0 = Date.now();
+  const text = locomoSessions(conv.conversation)
+    .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
+    .join("\n\n");
+  return { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+}
+
+async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][number], ctx: CtxResult) {
+  const t0 = Date.now();
+  const prompt = locomoAnswerPrompt(ctx.context, qa.question);
+  const ans = await ollamaChat(prompt, {
+    model: args.answer!,
+    numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+    maxTokens: 256,
+  });
+  const ref = String(qa.answer ?? qa.adversarial_answer ?? ""); // answers can be numbers (e.g. 2022)
+  const jr = await judge(locomoJudgePrompt(qa.question, ref, ans.text), args.judge!);
+  record({
+    qid,
+    type: `cat${qa.category}`,
+    correct: jr.correct,
+    f1: +f1(ans.text, ref).toFixed(3),
+    hypothesis: ans.text.slice(0, 2000),
+    answer: ref.slice(0, 1000),
+    ctxTokens: ctx.tokens,
+    promptTokens: ans.promptTokens,
+    retrievalMs: ctx.ms,
+    answerMs: ans.ms,
+    nItems: ctx.nItems ?? 0,
+  });
+  const di = +qid.split("#")[1];
+  if (di % 10 === 0) console.log(`  ${di} done (${Math.round((Date.now() - t0) / 1000)}s/q)`);
+}
+
 
 async function main() {
   const t0 = Date.now();

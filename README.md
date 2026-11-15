@@ -60,10 +60,11 @@ disclosure (outline → section → full note).
 
 ### MCP tools
 
-`search(query, budget_tokens)` · `recall(question, budget_tokens)` ·
-`get_outline(path)` · `read(path, section?)` · `related(path)` ·
-`timeline(entity)` · `list_notes(prefix?)` · `write_note(path, content)` ·
-`append_note(path, content, heading?)` · `daily_note(date?)` · `stats()`
+`search(query, budget_tokens, since?, until?)` ·
+`recall(question, budget_tokens)` · `outline(path)` ·
+`read(path, section?)` · `related(path)` · `timeline(entity)` ·
+`list_notes(prefix?)` · `write_note(path, content)` ·
+`append_note(path, content, heading?)` · `daily(date?)` · `vault_stats()`
 
 Every retrieval tool takes a **token budget** — agents control exactly how much
 context a query may consume.
