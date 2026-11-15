@@ -17,7 +17,7 @@ accelerates search/graph/memory queries and can be rebuilt at any time.
 │   ├─ scan.ts     vault walker (md files, ignores dotdirs)     │
 │   ├─ db.ts       schema + queries (better-sqlite3)            │
 │   ├─ index.ts    incremental indexer + chokidar watcher       │
-│   ├─ embed.ts    transformers.js snowflake-arctic-embed-s     │
+│   ├─ embed.ts    Ollama nomic-embed-text / transformers.js    │
 │   ├─ retrieve.ts hybrid recall: bm25+vec+graph+temporal, RRF, │
 │   │              token-budget packing, progressive disclosure │
 │   └─ vault.ts    note CRUD, daily notes, templates            │
@@ -38,7 +38,8 @@ vaults). Everything under `.engram/` is regenerable except `config.json` and
 - `chunks(id PK, path, heading_path, seq, text, start_line, end_line, tokens, mtime, created)`
   — one chunk ≈ one heading section (merged if < ~120 tokens, split if > ~800).
 - `chunks_fts` — FTS5(content=text + heading_path + path), `bm25()` ranking.
-- `chunks_vec` — vec0 virtual table (384-dim float32 cosine, sqlite-vec).
+- `chunks_vec` — vec0 virtual table (float32 cosine, sqlite-vec); dimension
+  stored in `meta`, table recreated on backend/dim change.
 - `links(src_path, dst_target, dst_path?, kind)` — kind: wiki|embed|heading|block; unresolved targets kept (Obsidian does this).
 - `tags(path, tag)` — from frontmatter `tags` + inline `#tag` (not in code blocks).
 - `entities(name PK, canonical, kind)` + `chunk_entities(chunk_id, entity)` —
@@ -55,8 +56,10 @@ vaults). Everything under `.engram/` is regenerable except `config.json` and
 
 1. Walk vault (`**/*.md`, skip `.*/`, `node_modules`, attachments dirs by config).
 2. Per file: hash → unchanged? skip : reparse → replace rows in one txn.
-3. Embed queue: chunks needing vectors go to a background batcher
-   (batch 32, snowflake-arctic-embed-s q8). `files.embedded=0/1` flag.
+3. Embed queue: chunks needing vectors go to a batcher (batch 64). Backend:
+   Ollama `nomic-embed-text` (768d) preferred, `@huggingface/transformers`
+   ONNX fallback, `ENGRAM_EMBED_BACKEND=none` → BM25-only mode.
+   `files.embedded=0/1` flag.
 4. Watcher (chokidar): debounce 300ms → same incremental path. UI gets SSE.
 5. `engram index --rebuild` drops and rebuilds everything.
 
@@ -79,8 +82,10 @@ file birth/mtime as fallback.
      month names relative to `now`), restrict/boost chunks whose dates overlap.
 2. **Fuse**: Reciprocal Rank Fusion (k=60), small boosts: exact title match
    ×1.5, tag match ×1.2, recency ×(≤1.1 within `since/until`).
-3. **Pack**: sort by RRF; emit snippets trimmed to ~`snippet_tokens` (default
-   180) until `budget_tokens` exhausted. Every item carries
+3. **Pack**: sort by RRF; emit the ~`snippet_tokens`-token (default 180)
+   window of each chunk with the densest query-term cluster — not the chunk
+   head, which drops answers buried mid-chunk — until `budget_tokens`
+   exhausted; max 2 chunks/file until 6 hits (diversity). Every item carries
    `{path, heading_path, lines, score, channels, date}` → citable.
 4. **Progressive disclosure**: `recall`/`search` never return whole notes;
    `read(path, section?)` and `outline(path)` fetch structure/full text on
@@ -106,6 +111,7 @@ Terse descriptions (agent context is precious):
 | `write_note` | `path, content` → create/overwrite (w/ frontmatter) |
 | `append_note` | `path, content, section?` → append at end or under heading |
 | `daily` | `date?` → get/create daily note, returns path |
+| `list_notes` | `prefix?` → note paths under a folder prefix |
 | `vault_stats` | → counts, index freshness |
 
 ### CLI
@@ -145,10 +151,11 @@ None built-in beyond being file-friendly: vault is plain files → git, Syncthin
 iCloud all work. `engram` never locks or rewrites files it didn't write.
 No telemetry, ever.
 
-## Testing / perf targets
+## Testing / perf results
 - vitest: parser, indexer, retrieval fusion, budget packing, MCP tools (in-proc
-  client), REST, e2e happy paths; Playwright for UI smoke.
-- Target: 50k-note vault cold-index < 10 min incl. embeddings on an M-series
-  laptop; p50 query < 150 ms, p95 < 500 ms; RSS < 1.5 GB.
-- CI (GitHub Actions): lint (tsc --noEmit + eslint), vitest, bench smoke
-  (20 LongMemEval questions, tiny model) — gated green.
+  client), REST, e2e happy paths; Playwright e2e against a fixture vault.
+- Measured (lexical index, no embeddings): 50k notes cold-index 104.8s
+  (≈2ms/note, linear), no-op rescan 27.8s, search p50 222ms / p95 323ms,
+  recall 183ms, RSS ~1.8GB. See bench/RESULTS.md.
+- CI (GitHub Actions): typecheck + build + vitest + UI build + Playwright
+  e2e + model-free bench smoke.
