@@ -7,3 +7,4 @@ bench/data/
 .DS_Store
 .engram/
 bench/work/
+test-results/
