@@ -64,3 +64,22 @@ jobs:
       - run: npx tsx bench/smoke.mjs
         env:
           ENGRAM_EMBED_BACKEND: none
+      # Kaggle-path smoke: the real run.ts harness (ingest → retrieve → mock
+      # answer → mock judge → resumable JSONL + meta.json) on fixture data.
+      - run: npx tsx bench/run.ts --dataset lme_s --system engram --subset 5 --tag lme_s_engram_ci
+        env:
+          BENCH_MOCK_LLM: "1"
+          ENGRAM_EMBED_BACKEND: none
+          BENCH_DATA_DIR: bench/fixtures
+          BENCH_OUT_DIR: /tmp/engram-bench-out
+          BENCH_WORK_DIR: /tmp/engram-bench-work
+      - run: npx tsx bench/run.ts --dataset locomo --system naive-fts --subset 5 --tag locomo_naive-fts_ci
+        env:
+          BENCH_MOCK_LLM: "1"
+          ENGRAM_EMBED_BACKEND: none
+          BENCH_DATA_DIR: bench/fixtures
+          BENCH_OUT_DIR: /tmp/engram-bench-out
+          BENCH_WORK_DIR: /tmp/engram-bench-work
+      # Aggregation step: JSONL results → RESULTS.md + charts (python is
+      # preinstalled on ubuntu runners).
+      - run: python3 bench/aggregate.py /tmp/engram-bench-out --out /tmp/RESULTS.md

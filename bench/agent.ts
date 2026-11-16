@@ -32,10 +32,13 @@ const { values } = parseArgs({
     budget: { type: "string", default: "1500" },
     keep: { type: "boolean", default: false },
     embed: { type: "string", default: "true" },
+    tag: { type: "string" },
   },
 });
 const BUDGET = +values.budget!;
-const WORK = join(dirname(fileURLToPath(import.meta.url)), "work", "agent-vault");
+const WORK = process.env.BENCH_WORK_DIR
+  ? join(process.env.BENCH_WORK_DIR, "agent-vault")
+  : join(dirname(fileURLToPath(import.meta.url)), "work", "agent-vault");
 
 // ---------------- deterministic vault generation ----------------
 
@@ -252,8 +255,40 @@ async function main() {
     return { correct, tokens, calls, ms };
   };
 
-  await run("engram", agentEngram);
-  await run("files", agentFiles);
+  const engram = await run("engram", agentEngram);
+  const files = await run("files", agentFiles);
+
+  // Persist results for aggregate.py / Kaggle output collection.
+  const outDir = process.env.BENCH_OUT_DIR || join(dirname(fileURLToPath(import.meta.url)), "out");
+  mkdirSync(outDir, { recursive: true });
+  const n = qs.length;
+  const summary = {
+    benchmark: "agent_tokens",
+    questions: n,
+    llm: values.llm ?? "deterministic-extractive",
+    budget_tokens: BUDGET,
+    commit: process.env.ENGRAM_COMMIT || "",
+    gpu: process.env.BENCH_GPU || "",
+    at: new Date().toISOString(),
+    strategies: {
+      engram: {
+        accuracy: engram.correct / n,
+        tokens_per_q: Math.round(engram.tokens / n),
+        calls_per_q: +(engram.calls / n).toFixed(2),
+        ms_per_q: Math.round(engram.ms / n),
+      },
+      files: {
+        accuracy: files.correct / n,
+        tokens_per_q: Math.round(files.tokens / n),
+        calls_per_q: +(files.calls / n).toFixed(2),
+        ms_per_q: Math.round(files.ms / n),
+      },
+    },
+  };
+  const tag = values.tag ? `_${values.tag}` : values.llm ? `_${values.llm.replace(/[:/]/g, "-")}` : "";
+  const outFile = join(outDir, `agent_tokens${tag}.json`);
+  writeFileSync(outFile, JSON.stringify(summary, null, 2));
+  console.log(`wrote ${outFile}`);
 
   idx.stop();
   if (!values.keep) rmSync(WORK, { recursive: true, force: true });

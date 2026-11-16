@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DATA = join(dirname(fileURLToPath(import.meta.url)), "../data");
+// BENCH_DATA_DIR overrides the dataset directory (mini fixtures for CI smoke,
+// /kaggle/working/data on Kaggle). Default: bench/data/.
+const DATA = process.env.BENCH_DATA_DIR || join(dirname(fileURLToPath(import.meta.url)), "../data");
 
 export interface LmeTurn {
   role: "user" | "assistant";

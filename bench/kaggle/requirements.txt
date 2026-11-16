@@ -1,0 +1,9 @@
+# Python deps for the Kaggle benchmark pipeline.
+# Heavy/optional ones (vllm, mem0ai, basic-memory, graphiti-core,
+# hindsight-api) are installed best-effort inside the notebooks instead,
+# since they're large or may be unavailable on some accelerators.
+sentence-transformers>=3.0
+fastapi>=0.110
+uvicorn>=0.29
+tiktoken>=0.7
+matplotlib>=3.8

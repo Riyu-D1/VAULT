@@ -60,6 +60,14 @@ export async function judge(
   prompt: string,
   model: string
 ): Promise<{ correct: boolean; judgeText: string; promptTokens: number }> {
+  if (process.env.BENCH_MOCK_LLM === "1") {
+    // Deterministic mock: extract ref + response and compare with token F1.
+    const m =
+      prompt.match(/Correct Answer: ([\s\S]*?)\n\nModel Response: ([\s\S]*)$/) ??
+      prompt.match(/(?:Explanation|Rubric): ([\s\S]*?)\n\nModel Response: ([\s\S]*)$/);
+    const ok = m ? f1(m[2].trim(), m[1].trim()) > 0 : true;
+    return { correct: ok, judgeText: ok ? "yes" : "no", promptTokens: countTokens(prompt) };
+  }
   const r = await ollamaChat(prompt, { model, temperature: 0, maxTokens: 10, numCtx: 8192 });
   return {
     correct: /\byes\b/i.test(r.text),

@@ -9,7 +9,8 @@
 // Output: bench/out/<run>.jsonl (one line/question, resumable) + summary print.
 
 import { parseArgs } from "node:util";
-import { existsSync, readFileSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { existsSync, readFileSync, appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VaultIndexer } from "../src/core/index.js";
@@ -28,8 +29,10 @@ import { ollamaChat, countTokens } from "./lib/llm.js";
 import { SYSTEMS, type CtxResult } from "./lib/systems.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
-const WORK = join(BENCH, "work");
-const OUT = join(BENCH, "out");
+// BENCH_WORK_DIR / BENCH_OUT_DIR redirect scratch vaults + results so a cloned
+// repo on Kaggle can checkpoint straight into /kaggle/working.
+const WORK = process.env.BENCH_WORK_DIR || join(BENCH, "work");
+const OUT = process.env.BENCH_OUT_DIR || join(BENCH, "out");
 
 const { values: args } = parseArgs({
   options: {
@@ -41,6 +44,8 @@ const { values: args } = parseArgs({
     stride: { type: "string", default: "1" },
     offset: { type: "string", default: "0" },
     limit: { type: "string" },
+    // --subset N: first N questions (stride 1) — quick smoke runs on Kaggle/CI.
+    subset: { type: "string" },
     concurrency: { type: "string", default: "1" },
     resume: { type: "boolean", default: true },
     tag: { type: "string" },
@@ -48,14 +53,15 @@ const { values: args } = parseArgs({
 });
 
 const budget = +args.budget!;
-const stride = +args.stride!;
+const stride = args.subset ? 1 : +args.stride!;
 const offset = +args.offset!;
-const limit = args.limit ? +args.limit : Infinity;
+const limit = args.subset ? +args.subset : args.limit ? +args.limit : Infinity;
 const runName = args.tag ?? `${args.dataset}_${args.system}_b${budget}_${args.answer!.replace(/[:/]/g, "-")}`;
 const outFile = join(OUT, `${runName}.jsonl`);
 
 interface Rec {
   qid: string;
+  dataset?: string;
   type: string;
   correct: boolean;
   f1: number;
@@ -84,6 +90,7 @@ function doneIds(): Set<string> {
 }
 
 function record(rec: Rec) {
+  rec.dataset = args.dataset;
   appendFileSync(outFile, JSON.stringify(rec) + "\n");
 }
 
@@ -229,9 +236,9 @@ async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: Ctx
     numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
     maxTokens: 512,
   });
-  const jp = lmeJudgePrompt(item.question_type, item.question, item.answer, ans.text, isAbs);
+  const jp = lmeJudgePrompt(item.question_type, item.question, String(item.answer), ans.text, isAbs);
   const jr = await judge(jp, args.judge!);
-  const f = f1(ans.text, item.answer);
+  const f = f1(ans.text, String(item.answer));
   record({
     qid: item.question_id,
     type: item.question_type + (isAbs ? "/abs" : ""),
@@ -333,9 +340,35 @@ async function main() {
   if (!args.system) throw new Error("--system required");
   if (!SYSTEMS[args.system] && !["fullctx", "oracle", "hindsight"].includes(args.system))
     throw new Error(`unknown system ${args.system}; have ${Object.keys(SYSTEMS).join(",")}, fullctx, oracle, hindsight`);
+  // Reproducibility metadata: models, seed, commit, GPU, timings → .meta.json
+  // alongside the .jsonl results in OUT.
+  const metaFile = outFile.replace(/\.jsonl$/, ".meta.json");
+  let commit = process.env.ENGRAM_COMMIT || "";
+  if (!commit) {
+    try {
+      commit = execSync("git rev-parse HEAD", { cwd: BENCH }).toString().trim();
+    } catch { /* not in a git checkout */ }
+  }
+  const meta: Record<string, unknown> = {
+    run: runName, dataset: args.dataset, system: args.system,
+    budget_tokens: budget, answer_model: args.answer, judge_model: args.judge,
+    seed: 0, temperature: 0,
+    stride, offset, subset: args.subset ? +args.subset : null,
+    commit, node: process.version,
+    gpu: process.env.BENCH_GPU || "",
+    llm_backend: process.env.BENCH_MOCK_LLM === "1" ? "mock"
+      : process.env.BENCH_LLM_BASE_URL ? `openai:${process.env.BENCH_LLM_BASE_URL}`
+      : `ollama:${process.env.OLLAMA_HOST || "http://localhost:11434"}`,
+    started_at: new Date(t0).toISOString(),
+  };
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(metaFile, JSON.stringify(meta, null, 2));
   if (args.dataset === "locomo") await runLocomo();
   else await runLme();
-  console.log(`done in ${Math.round((Date.now() - t0) / 1000)}s → ${outFile}`);
+  meta.finished_at = new Date().toISOString();
+  meta.elapsed_s = Math.round((Date.now() - t0) / 1000);
+  writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+  console.log(`done in ${meta.elapsed_s}s → ${outFile}`);
 }
 
 await main();

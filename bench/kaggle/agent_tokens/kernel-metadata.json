@@ -1,0 +1,14 @@
+{
+  "id": "YOUR-USERNAME/engram-agent_tokens",
+  "title": "engram-agent_tokens",
+  "code_file": "agent_tokens.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": []
+}

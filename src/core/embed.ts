@@ -10,6 +10,11 @@ import { join } from "node:path";
 const OLLAMA_HOST = process.env.OLLAMA_HOST || "http://localhost:11434";
 const OLLAMA_MODEL = process.env.ENGRAM_OLLAMA_EMBED_MODEL || "nomic-embed-text";
 const HF_MODEL = process.env.ENGRAM_EMBED_MODEL || "Snowflake/snowflake-arctic-embed-s";
+// OpenAI-compatible embeddings endpoint (vLLM, our Kaggle embed server, or any
+// /v1/embeddings API). Set ENGRAM_EMBED_BASE_URL to enable.
+const OAI_BASE = process.env.ENGRAM_EMBED_BASE_URL || "";
+const OAI_KEY = process.env.ENGRAM_EMBED_API_KEY || "";
+const OAI_MODEL = process.env.ENGRAM_EMBED_OPENAI_MODEL || "nomic-embed-text";
 
 export let embeddingsAvailable: boolean | null = null;
 export let embedBackend: string | null = null;
@@ -48,6 +53,25 @@ async function embedOllama(texts: string[]): Promise<Float32Array[] | null> {
     const j = (await r.json()) as { embeddings?: number[][] };
     if (!j.embeddings?.length) return null;
     return j.embeddings.map((e) => normalize(e));
+  } catch {
+    return null;
+  }
+}
+
+async function embedOpenAI(texts: string[]): Promise<Float32Array[] | null> {
+  try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (OAI_KEY) headers.Authorization = `Bearer ${OAI_KEY}`;
+    const r = await fetch(`${OAI_BASE.replace(/\/$/, "")}/embeddings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model: OAI_MODEL, input: texts }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!r.ok) return null;
+    const j = (await r.json()) as { data?: { embedding: number[] }[] };
+    if (!j.data?.length) return null;
+    return j.data.map((d) => normalize(d.embedding));
   } catch {
     return null;
   }
@@ -94,13 +118,18 @@ async function resolveOrder(): Promise<string[]> {
   if (want === "none" || want === "off") backendOrder = [];
   else if (want === "ollama") backendOrder = ["ollama"];
   else if (want === "transformers") backendOrder = ["transformers"];
+  else if (want === "openai") backendOrder = OAI_BASE ? ["openai"] : [];
+  else if (OAI_BASE) backendOrder = ["openai", "transformers"];
   else backendOrder = (await ollamaUp()) ? ["ollama", "transformers"] : ["transformers"];
   return backendOrder;
 }
 
 export async function embed(texts: string[]): Promise<Float32Array[] | null> {
   for (const b of await resolveOrder()) {
-    const r = b === "ollama" ? await embedOllama(texts) : await embedTransformers(texts);
+    const r =
+      b === "ollama" ? await embedOllama(texts)
+      : b === "openai" ? await embedOpenAI(texts)
+      : await embedTransformers(texts);
     if (r && r.length) {
       embeddingsAvailable = true;
       embedBackend = b;

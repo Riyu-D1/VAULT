@@ -1,0 +1,96 @@
+[
+  {
+    "question_id": "fix_001",
+    "question_type": "single-session-user",
+    "question": "What is the user's favorite coffee brewing method?",
+    "answer": "pour over",
+    "question_date": "2023/05/12 (Fri) 10:00",
+    "haystack_session_ids": ["s1", "s2"],
+    "haystack_dates": ["2023/05/01 (Mon) 09:00", "2023/05/02 (Tue) 09:00"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I've been really into pour over coffee lately. My V60 setup is dialed in perfectly.", "has_answer": true },
+        { "role": "assistant", "content": "Pour over gives great clarity of flavor. What's your brew ratio?" },
+        { "role": "user", "content": "I use a 1:16 ratio with medium-coarse grounds." }
+      ],
+      [
+        { "role": "user", "content": "Thinking about picking up cycling as a hobby." },
+        { "role": "assistant", "content": "Cycling is great exercise. Road or mountain biking?" }
+      ]
+    ],
+    "answer_session_ids": ["s1"]
+  },
+  {
+    "question_id": "fix_002",
+    "question_type": "single-session-assistant",
+    "question": "What book did you recommend to the user for learning Rust?",
+    "answer": "The Rust Programming Language",
+    "question_date": "2023/05/12 (Fri) 11:00",
+    "haystack_session_ids": ["s1"],
+    "haystack_dates": ["2023/05/03 (Wed) 14:00"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I want to learn Rust. Any good books?" },
+        { "role": "assistant", "content": "The Rust Programming Language (the 'Rust Book') is the standard starting point.", "has_answer": true },
+        { "role": "user", "content": "Thanks, I'll check it out." }
+      ]
+    ],
+    "answer_session_ids": ["s1"]
+  },
+  {
+    "question_id": "fix_003",
+    "question_type": "multi-session",
+    "question": "Where did the user say they were going on vacation, and when?",
+    "answer": "Lisbon in June",
+    "question_date": "2023/05/12 (Fri) 12:00",
+    "haystack_session_ids": ["s1", "s2"],
+    "haystack_dates": ["2023/05/04 (Thu) 09:00", "2023/05/05 (Fri) 09:00"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "Booked my vacation — Lisbon!" },
+        { "role": "assistant", "content": "Lisbon is wonderful. When do you go?" }
+      ],
+      [
+        { "role": "user", "content": "The Lisbon trip is in June, two weeks.", "has_answer": true },
+        { "role": "assistant", "content": "June is a great time for Portugal." }
+      ]
+    ],
+    "answer_session_ids": ["s2"]
+  },
+  {
+    "question_id": "fix_004",
+    "question_type": "knowledge-update",
+    "question": "What is the user's current editor?",
+    "answer": "Neovim",
+    "question_date": "2023/05/12 (Fri) 13:00",
+    "haystack_session_ids": ["s1", "s2"],
+    "haystack_dates": ["2023/04/10 (Mon) 09:00", "2023/05/06 (Sat) 09:00"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "I use VS Code for everything these days." },
+        { "role": "assistant", "content": "VS Code is a solid default." }
+      ],
+      [
+        { "role": "user", "content": "Update: I switched to Neovim last week and I'm never going back.", "has_answer": true },
+        { "role": "assistant", "content": "Neovim's modal editing takes a while to learn." }
+      ]
+    ],
+    "answer_session_ids": ["s2"]
+  },
+  {
+    "question_id": "fix_005",
+    "question_type": "temporal-reasoning",
+    "question": "How many days before the marathon did the user start tapering?",
+    "answer": "7",
+    "question_date": "2023/05/12 (Fri) 14:00",
+    "haystack_session_ids": ["s1"],
+    "haystack_dates": ["2023/05/07 (Sun) 09:00"],
+    "haystack_sessions": [
+      [
+        { "role": "user", "content": "The marathon is next Sunday. I started tapering this Sunday — so exactly one week out.", "has_answer": true },
+        { "role": "assistant", "content": "A one-week taper is standard for many plans." }
+      ]
+    ],
+    "answer_session_ids": ["s1"]
+  }
+]

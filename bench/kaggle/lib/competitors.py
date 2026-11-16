@@ -1,0 +1,346 @@
+"""Python competitor adapters for the Engram Kaggle benchmarks.
+
+Each adapter gets a uniform interface:
+    ingest_lme(item) / ingest_locomo(conv)  — build the system's memory
+    context(question, budget_tokens)        — → context string (+n_items)
+Then the shared runner below answers + judges through the same local
+OpenAI-compatible endpoint the TS systems use, and appends the same Rec
+JSONL schema (qid, type, correct, f1, ctxTokens, promptTokens, ...).
+
+Adapters are best-effort: if the package can't be installed/run on Kaggle
+(e.g. graphiti needs a graph DB server), the run is recorded as SKIPPED in
+results/<dataset>_<system>.skipped.txt — never silently faked.
+"""
+
+import json
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+from nbcommon import (
+    DATA_DIR, EMBED_BASE_URL, EMBED_MODEL, LLM_BASE_URL, LLM_MODEL,
+    RESULTS_DIR, done_qids, gpu_info, secret,
+)
+
+# ---------------- shared LLM + scoring ----------------
+
+try:
+    import tiktoken
+    _enc = tiktoken.get_encoding("cl100k_base")
+    def tok(t: str) -> int:
+        return len(_enc.encode(t))
+except Exception:
+    def tok(t: str) -> int:  # rough fallback
+        return max(1, len(t) // 4)
+
+
+def chat(prompt: str, model: str = LLM_MODEL, max_tokens: int = 1024) -> tuple[str, int]:
+    if __import__("os").environ.get("BENCH_MOCK_LLM") == "1":
+        m = re.search(r"(?:History Chats:|Context:)\s*\n+([\s\S]*?)\n\n", prompt)
+        return (m.group(1)[:160] if m else "mock answer"), tok(prompt)
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0, "max_tokens": max_tokens, "seed": 0,
+    }).encode()
+    req = urllib.request.Request(f"{LLM_BASE_URL}/chat/completions", data=body,
+                                 headers={"Content-Type": "application/json"})
+    key = secret("OPENAI_API_KEY") or __import__("os").environ.get("BENCH_LLM_API_KEY", "")
+    if key:
+        req.add_header("Authorization", f"Bearer {key}")
+    j = json.loads(urllib.request.urlopen(req, timeout=600).read())
+    return j["choices"][0]["message"]["content"].strip(), j.get("usage", {}).get("prompt_tokens", tok(prompt))
+
+
+def f1(pred: str, ref: str) -> float:
+    norm = lambda s: [w for w in re.sub(r"[^\w\s]", " ", s.lower()).split() if w]
+    p, r = norm(pred), norm(ref)
+    if not p or not r:
+        return 0.0
+    from collections import Counter
+    rc = Counter(r)
+    common = sum(1 for t in p if rc.get(t, 0) > 0 and not rc.update({t: rc[t] - 1}))
+    if not common:
+        return 0.0
+    pr, re_ = common / len(p), common / len(r)
+    return 2 * pr * re_ / (pr + re_)
+
+
+_LME_JUDGE = (
+    "I will give you a question, a correct answer, and a response from a model. "
+    "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+    "If the response is equivalent to the correct answer or contains all the intermediate "
+    "steps to get the correct answer, you should also answer yes. If the response only "
+    "contains a subset of the information required by the answer, answer no. \n\n"
+    "Question: {q}\n\nCorrect Answer: {a}\n\nModel Response: {r}\n\n"
+    "Is the model response correct? Answer yes or no only."
+)
+
+
+def judge(q: str, a: str, r: str) -> bool:
+    if __import__("os").environ.get("BENCH_MOCK_LLM") == "1":
+        return f1(r, a) > 0
+    txt, _ = chat(_LME_JUDGE.format(q=q, a=a, r=r), max_tokens=10)
+    return bool(re.search(r"\byes\b", txt, re.I))
+
+
+_LME_ANSWER = (
+    "I will give you several history chats between you and a user. "
+    "Please answer the question based on the relevant chat history.\n\n\n"
+    "History Chats:\n\n{ctx}\n\nCurrent Date: {date}\nQuestion: {q}\nAnswer:"
+)
+_LOCOMO_ANSWER = (
+    "You are an intelligent memory assistant. Answer the question based ONLY on the "
+    "retrieved conversation context below. Keep the answer short and specific. "
+    "If the context does not contain the answer, say you don't know.\n\n"
+    "Context:\n{ctx}\n\nQuestion: {q}\nAnswer:"
+)
+
+
+def answer(dataset: str, ctx: str, q: str, date: str = "") -> tuple[str, int]:
+    p = (_LOCOMO_ANSWER if dataset == "locomo" else _LME_ANSWER).format(ctx=ctx, q=q, date=date)
+    return chat(p)
+
+
+# ---------------- generic run loop ----------------
+
+def run_competitor(name: str, adapter, items: list[dict], dataset: str,
+                   out_file: Path, resume: bool = True) -> None:
+    done = done_qids(out_file) if resume else set()
+    with open(out_file, "a") as f:
+        for it in items:
+            qid = it["qid"]
+            if qid in done:
+                continue
+            t0 = time.time()
+            rec = {"qid": qid, "type": it["type"], "system": name, "dataset": dataset}
+            try:
+                adapter.reset(qid)
+                adapter.ingest(it)
+                t1 = time.time()
+                ctx, n_items = adapter.context(it["question"], 3000)
+                ret_ms = int((time.time() - t1) * 1000)
+                if dataset == "locomo":
+                    hyp, ptok = answer(dataset, ctx, it["question"])
+                else:
+                    hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
+                ok = judge(it["question"], str(it["answer"]), hyp)
+                rec.update({
+                    "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),
+                    "hypothesis": hyp[:1000], "answer": str(it["answer"]),
+                    "ctxTokens": tok(ctx), "promptTokens": ptok,
+                    "retrievalMs": ret_ms, "answerMs": int((time.time() - t0) * 1000) - ret_ms,
+                    "nItems": n_items,
+                })
+            except Exception as e:  # infra error — record, resume can retry
+                rec["error"] = f"{type(e).__name__}: {e}"[:300]
+                rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
+                           promptTokens=0, retrievalMs=0, answerMs=int((time.time() - t0) * 1000))
+            f.write(json.dumps(rec) + "\n")
+            f.flush()
+            print(f"  {qid} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+
+
+def record_skipped(name: str, dataset: str, reason: str) -> None:
+    p = RESULTS_DIR / f"{dataset}_{name}.skipped.txt"
+    p.write_text(f"{name} SKIPPED on {dataset}: {reason}\n")
+    print(f"[{name}] SKIPPED: {reason}")
+
+# ---------------- adapters ----------------
+
+class Mem0Adapter:
+    """mem0ai backed by the local OpenAI-compatible LLM + embedder."""
+    def __init__(self):
+        from mem0 import Memory
+        self._m = Memory.from_config({
+            "llm": {"provider": "openai", "config": {
+                "model": LLM_MODEL, "openai_base_url": LLM_BASE_URL,
+                "api_key": "unused", "temperature": 0}},
+            "embedder": {"provider": "openai", "config": {
+                "model": EMBED_MODEL, "openai_base_url": EMBED_BASE_URL,
+                "api_key": "unused", "embedding_dims": 384}},
+            "vector_store": {"provider": "qdrant", "config": {
+                "collection_name": "bench", "embedding_model_dims": 384,
+                "path": ":memory:", "on_disk": False}},
+        })
+        self._uid = "bench"
+
+    def reset(self, qid):
+        self._uid = f"bench_{qid}"
+
+    def ingest(self, it):
+        for sess in it.get("sessions", []):
+            msgs = [{"role": t["role"], "content": t["content"]} for t in sess]
+            self._m.add(msgs, user_id=self._uid)
+
+    def context(self, question, budget):
+        hits = self._m.search(question, user_id=self._uid, limit=20)
+        mems = [h["memory"] for h in hits.get("results", hits if isinstance(hits, list) else [])]
+        ctx, n = [], 0
+        for m in mems:
+            if n + tok(m) > budget:
+                break
+            ctx.append(m); n += tok(m)
+        return "\n".join(ctx), len(ctx)
+
+
+import os
+import subprocess
+import tempfile
+
+
+class BasicMemoryAdapter:
+    """basic-memory (pip install basic-memory): markdown store + sqlite FTS.
+
+    Uses the `bm` CLI against an isolated BASIC_MEMORY_HOME per question so
+    runs don't leak into each other. SKIPs if the CLI isn't available."""
+
+    def __init__(self):
+        import basic_memory  # noqa: F401
+        self._home = Path(tempfile.mkdtemp(prefix="bm-home-"))
+        self._env = {**os.environ, "BASIC_MEMORY_HOME": str(self._home)}
+        self._dir = self._home
+
+    def reset(self, qid):
+        self._dir = Path(tempfile.mkdtemp(prefix=f"bm-{qid}-"))
+
+    def ingest(self, it):
+        # one markdown note per session, then rebuild the FTS index
+        os.environ["BASIC_MEMORY_HOME"] = str(self._dir)
+        env = {**self._env, "BASIC_MEMORY_HOME": str(self._dir)}
+        for i, sess in enumerate(it.get("sessions", [])):
+            body = "\n\n".join(f"**{t['role']}**: {t['content']}" for t in sess)
+            r = subprocess.run(
+                ["bm", "tool", "write-note", "--title", f"session_{i}", "--folder", "sessions",
+                 "--content", body],
+                env=env, capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                raise RuntimeError(f"bm write-note failed: {r.stderr[:200]}")
+        subprocess.run(["bm", "sync"], env=env, capture_output=True, timeout=300)
+
+    def context(self, question, budget):
+        env = {**self._env, "BASIC_MEMORY_HOME": str(self._dir)}
+        r = subprocess.run(
+            ["bm", "tool", "search-notes", "--query", question, "--page_size", "20"],
+            env=env, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError(f"bm search failed: {r.stderr[:200]}")
+        ctx, n = [], 0
+        for line in r.stdout.splitlines():
+            if not line.strip() or n + tok(line) > budget:
+                continue
+            ctx.append(line); n += tok(line)
+        return "\n".join(ctx), len(ctx)
+
+
+class HindsightAdapter:
+    """Hindsight REST service (pip install hindsight-api).
+
+    Starts `hindsight-api` pointed at the local LLM via env vars, then stores
+    each session as memories and queries them. SKIPs if the service won't
+    come up (it needs Postgres/pgvector — not always available on Kaggle)."""
+
+    PORT = 9100
+
+    def __init__(self):
+        self._proc = subprocess.Popen(
+            ["python", "-m", "hindsight_api"],
+            env={**os.environ,
+                 "HINDSIGHT_API_LLM_PROVIDER": "openai",
+                 "HINDSIGHT_API_LLM_BASE_URL": LLM_BASE_URL,
+                 "HINDSIGHT_API_LLM_MODEL": LLM_MODEL,
+                 "HINDSIGHT_API_PORT": str(self.PORT)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        import urllib.request as u
+        for _ in range(120):
+            try:
+                if u.urlopen(f"http://localhost:{self.PORT}/health", timeout=2).status == 200:
+                    return
+            except Exception:
+                time.sleep(2)
+        self._proc.terminate()
+        raise RuntimeError("hindsight-api did not become ready (needs Postgres/pgvector)")
+
+    def _post(self, path: str, body: dict) -> dict:
+        req = urllib.request.Request(
+            f"http://localhost:{self.PORT}{path}", data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"})
+        return json.loads(urllib.request.urlopen(req, timeout=120).read())
+
+    def reset(self, qid):
+        self._bank = qid.replace("-", "_")
+
+    def ingest(self, it):
+        for sess in it.get("sessions", []):
+            self._post("/memories", {"bank_id": self._bank, "items": [
+                {"content": f"{t['role']}: {t['content']}"} for t in sess]})
+
+    def context(self, question, budget):
+        r = self._post("/memories/retain", {"bank_id": self._bank, "query": question})
+        items = r.get("memories", r.get("results", []))
+        ctx, n = [], 0
+        for m in items:
+            t = m.get("content", "") if isinstance(m, dict) else str(m)
+            if t and n + tok(t) <= budget:
+                ctx.append(t); n += tok(t)
+        return "\n".join(ctx), len(ctx)
+
+
+class GraphitiAdapter:
+    """Zep's graphiti-core — needs Neo4j/FalkorDB via Kaggle Secrets
+    (NEO4J_URI/NEO4J_USER/NEO4J_PASSWORD). SKIPs without a reachable graph DB."""
+
+    def __init__(self):
+        from graphiti_core import Graphiti
+        uri, user, pw = secret("NEO4J_URI"), secret("NEO4J_USER"), secret("NEO4J_PASSWORD")
+        if not uri:
+            raise RuntimeError("no NEO4J_URI secret — graph DB required")
+        self._g = Graphiti(uri, user, pw)
+
+    def reset(self, qid):
+        self._gid = qid
+
+    def ingest(self, it):
+        import asyncio
+        for i, sess in enumerate(it.get("sessions", [])):
+            body = "\n".join(f"{t['role']}: {t['content']}" for t in sess)
+            asyncio.get_event_loop().run_until_complete(
+                self._g.add_episode(f"{self._gid}_s{i}", body, source=__import__(
+                    "graphiti_core.nodes", fromlist=["EpisodeType"]).EpisodeType.message,
+                    source_description="chat session"))
+
+    def context(self, question, budget):
+        import asyncio
+        edges = asyncio.get_event_loop().run_until_complete(self._g.search(question, num_results=20))
+        ctx, n = [], 0
+        for e in edges:
+            t = getattr(e, "fact", str(e))
+            if n + tok(t) <= budget:
+                ctx.append(t); n += tok(t)
+        return "\n".join(ctx), len(ctx)
+
+
+def make_mem0():
+    import mem0  # noqa: F401
+    return Mem0Adapter()
+
+
+def make_basic_memory():
+    return BasicMemoryAdapter()
+
+
+def make_hindsight():
+    return HindsightAdapter()
+
+
+def make_graphiti():
+    return GraphitiAdapter()
+
+
+ADAPTERS = {
+    "mem0": make_mem0,
+    "basic-memory": make_basic_memory,
+    "hindsight": make_hindsight,
+    "graphiti": make_graphiti,
+}

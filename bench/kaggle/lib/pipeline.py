@@ -1,0 +1,187 @@
+"""Benchmark pipeline driver — the single entry point the notebooks call.
+
+    from pipeline import run_lme, run_locomo, run_agent, run_all
+
+Each function:
+  1. ensures its dataset is downloaded into DATA_DIR (resume-safe)
+  2. runs every requested system: TS systems via `npx tsx bench/run.ts`
+     (which checkpoints one JSONL row/question into RESULTS_DIR), Python
+     competitor adapters via competitors.run_competitor
+  3. strips transient error rows before resuming so they retry
+  4. prints + writes a summary.json
+
+TS-side systems: engram, engram-bm25, engram-vec, naive-rag, naive-fts,
+fullctx, oracle, hindsight(-ts adapter). Python-side: mem0, basic-memory,
+hindsight-py, graphiti — each best-effort, recorded SKIPPED on failure.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from nbcommon import (  # noqa: E402
+    COMMIT, DATA_DIR, EMBED_BASE_URL, LLM_BASE_URL, LLM_MODEL, REPO_DIR,
+    RESULTS_DIR, done_qids, ensure_datasets, print_summary, run_env,
+    strip_error_rows,
+)
+
+TS_SYSTEMS = {"engram", "engram-bm25", "engram-vec", "naive-rag", "naive-fts",
+              "fullctx", "oracle", "hindsight"}
+PY_SYSTEMS = {"mem0", "basic-memory", "hindsight-py", "graphiti"}
+DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
+                   "basic-memory", "hindsight-py", "graphiti"]
+
+
+def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int,
+         budget: int, answer: str, judge: str, tag: str | None) -> int:
+    run = tag or f"{dataset}_{system}"
+    for f in RESULTS_DIR.glob(f"{run}*.jsonl"):
+        strip_error_rows(f)
+    cmd = ["npx", "tsx", "bench/run.ts", "--dataset", dataset, "--system", system,
+           "--budget", str(budget), "--answer", answer, "--judge", judge,
+           "--stride", str(stride), "--offset", str(offset), "--tag", run]
+    if subset:
+        cmd += ["--subset", str(subset)]
+    print(f"$ {' '.join(cmd)}")
+    return subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+
+
+def _items_lme() -> list[dict]:
+    data = json.loads((DATA_DIR / "longmemeval_s_cleaned.json").read_text())
+    return [{
+        "qid": it["question_id"], "type": it["question_type"],
+        "question": it["question"], "answer": it["answer"],
+        "question_date": it["question_date"], "sessions": it["haystack_sessions"],
+    } for it in data]
+
+
+def _items_locomo() -> list[dict]:
+    """Flatten LoCoMo conversations into per-question items (stable qids)."""
+    data = json.loads((DATA_DIR / "locomo10.json").read_text())
+    items = []
+    for conv in data:
+        sid = conv["sample_id"]
+        sessions = []
+        keys = sorted((k for k in conv["conversation"] if k.startswith("session_")
+                       and k.count("_") == 1), key=lambda k: int(k.split("_")[1]))
+        for k in keys:
+            sessions.append([{"role": t["speaker"], "content": t["text"],
+                              "date": conv["conversation"].get(f"{k}_date_time", "")}
+                             for t in conv["conversation"][k]])
+        for i, qa in enumerate(conv["qa"]):
+            cat = qa.get("category", 0)
+            if cat not in (1, 2, 3, 4):
+                continue  # cat 5 = adversarial/unanswerable, judged differently
+            ans = qa.get("answer")
+            if ans is None:
+                continue
+            items.append({
+                "qid": f"{sid}_q{i}", "type": f"locomo_cat{cat}",
+                "question": qa["question"], "answer": str(ans),
+                "sessions": sessions,
+            })
+    return items
+
+
+def _run_python_system(name: str, dataset: str, items: list[dict],
+                       subset: int | None) -> None:
+    import competitors
+    real = {"hindsight-py": "hindsight"}.get(name, name)
+    out_file = RESULTS_DIR / f"{dataset}_{name}.jsonl"
+    try:
+        adapter = competitors.ADAPTERS[real]()
+    except Exception as e:
+        competitors.record_skipped(name, dataset, f"{type(e).__name__}: {e}")
+        return
+    todo = items[:subset] if subset else items
+    done = done_qids(out_file)
+    todo = [it for it in todo if it["qid"] not in done]
+    print(f"[{name}] {len(todo)} questions")
+    meta = {
+        "run": f"{dataset}_{name}", "dataset": dataset, "system": name,
+        "answer_model": LLM_MODEL, "judge_model": LLM_MODEL, "seed": 0,
+        "commit": COMMIT, "gpu": os.environ.get("BENCH_GPU", ""),
+        "llm_backend": f"openai:{LLM_BASE_URL}", "subset": subset,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    (RESULTS_DIR / f"{dataset}_{name}.meta.json").write_text(json.dumps(meta, indent=2))
+    competitors.run_competitor(name, adapter, todo, dataset, out_file)
+
+
+def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
+            offset: int = 0, budget: int = 3000, answer: str | None = None,
+            judge: str | None = None) -> None:
+    answer = answer or LLM_MODEL
+    judge = judge or answer
+    ensure_datasets("longmemeval_s_cleaned.json")
+    items = _items_lme()
+    for s in systems:
+        print(f"\n=== {s} (lme_s) ===")
+        if s in TS_SYSTEMS:
+            _tsx(s, "lme_s", subset, stride, offset, budget, answer, judge, None)
+        elif s in PY_SYSTEMS:
+            _run_python_system(s, "lme_s", items, subset)
+        else:
+            print(f"unknown system {s}")
+    print_summary()
+
+
+def run_locomo(systems=DEFAULT_SYSTEMS, subset: int | None = None,
+               budget: int = 3000, answer: str | None = None,
+               judge: str | None = None) -> None:
+    answer = answer or LLM_MODEL
+    judge = judge or answer
+    ensure_datasets("locomo10.json")
+    items = _items_locomo()
+    for s in systems:
+        print(f"\n=== {s} (locomo) ===")
+        if s in TS_SYSTEMS:
+            _tsx(s, "locomo", subset, 1, 0, budget, answer, judge, None)
+        elif s in PY_SYSTEMS:
+            _run_python_system(s, "locomo", items, subset)
+        else:
+            print(f"unknown system {s}")
+    print_summary()
+
+
+def run_agent(llm: str | None = None, tag: str | None = None,
+              embed: bool = True) -> None:
+    cmd = ["npx", "tsx", "bench/agent.ts"]
+    if llm:
+        cmd += ["--llm", llm]
+    if tag:
+        cmd += ["--tag", tag]
+    if not embed:
+        cmd += ["--embed", "false"]
+    print(f"$ {' '.join(cmd)}")
+    subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+
+
+def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
+            answer: str | None = None) -> None:
+    run_lme(systems=systems, subset=subset, answer=answer)
+    run_locomo(systems=systems, subset=subset, answer=answer)
+    run_agent(llm=answer)
+
+
+if __name__ == "__main__":
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--bench", choices=["lme", "locomo", "agent", "all"], default="all")
+    p.add_argument("--subset", type=int, default=None)
+    p.add_argument("--systems", default=",".join(DEFAULT_SYSTEMS))
+    p.add_argument("--answer", default=None)
+    p.add_argument("--stride", type=int, default=1)
+    a = p.parse_args()
+    sys.path.insert(0, str(Path(__file__).parent))
+    sysl = [s.strip() for s in a.systems.split(",") if s.strip()]
+    if a.bench in ("lme", "all"):
+        run_lme(systems=sysl, subset=a.subset, stride=a.stride, answer=a.answer)
+    if a.bench in ("locomo", "all"):
+        run_locomo(systems=sysl, subset=a.subset, answer=a.answer)
+    if a.bench in ("agent", "all"):
+        run_agent(llm=a.answer)

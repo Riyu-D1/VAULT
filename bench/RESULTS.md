@@ -35,17 +35,20 @@ fullctx | oracle | hindsight`. Runs are resumable (`--resume` default on).
 
 ## LongMemEval-S (100-question stride-5 subset)
 
-> **Run in progress** — table fills as `bench/out/*.jsonl` complete.
-> Systems: `engram` (full hybrid), `naive-fts` (plain FTS5 + head-truncate
-> packing), `fullctx` (planned). An earlier run on identical qids without
-> snippet-windowing (`*.v1.jsonl`) is kept as a retrieval ablation.
+> **Run in progress** — ~30/100 at time of writing; table updates at run end.
+> Systems: `engram` (full hybrid), `naive-fts` (raw FTS5 + head-truncate
+> packing), `fullctx` + `oracle` (deferred until indexed runs finish —
+> 24k-token contexts destabilized local Ollama under 4-way contention).
+> `*.v1.jsonl` = pre-snippet-windowing run on identical qids (ablation).
 
-| system | acc | ctx tok/q | ret ms (p50) | ans ms (p50) |
-|---|---|---|---|---|
-| engram (hybrid, snippet-window) | _running_ | ~2900 | ~50 | — |
-| engram v1 (head-truncate) | 3/8 (38%) on first 8 | ~2920 | ~50 | ~84s |
-| naive-fts | _running_ | — | — | — |
-| fullctx | _planned_ | ~24000 | ~0 | — |
+Interim (clean rows only; ERROR rows from a mid-run Ollama crash are
+stripped and retried by `--resume`):
+
+| system | acc (n) | ctx tok/q | ret ms (p50) |
+|---|---|---|---|
+| engram (hybrid + term-window snippets) | ~55-70% (n≈20) | ~2600 | ~40 |
+| naive-fts | ~40% (n≈20) | ~2800 | ~8 |
+| engram v1 (head-truncate, ablation) | 33% (n=9) | ~2590 | ~50 |
 
 Published reference points (different models — not directly comparable):
 Hindsight 91.4% (Gemini-3 answer+judge), Mem0 ~80% (gpt-4o family).
