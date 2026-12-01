@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { api, type SearchHit, type Outline, type Related, type Stats, type Graph } from "./api";
+import { api, type SearchHit, type Outline, type Related, type Stats, type Graph, type MemoryFact } from "./api";
 import { createRenderer, stripFrontmatter, parseFrontmatter } from "./md";
 import { StoreProvider, useStore } from "./store";
 import { Editor } from "./cm";
@@ -139,36 +139,115 @@ function TagsPanel({ onTag }: { onTag: (t: string) => void }) {
   );
 }
 
+function MemoryPanel({ onOpen }: { onOpen: (p: string) => void }) {
+  const [facts, setFacts] = useState<MemoryFact[]>([]);
+  const [stats, setStats] = useState<{ facts: number; activeFacts: number; supersededFacts: number; observations: number } | null>(null);
+  const [entity, setEntity] = useState("");
+  const [status, setStatus] = useState("active");
+  const [draft, setDraft] = useState("");
+  const load = useCallback(() => {
+    api.memoryFacts(entity || undefined, status || undefined).then(setFacts).catch(() => setFacts([]));
+    api.memoryStats().then(setStats).catch(() => {});
+  }, [entity, status]);
+  useEffect(load, [load]);
+  return (
+    <div className="side-body">
+      <h4>Memory</h4>
+      {stats && (
+        <div className="memory-card">
+          <div><b>{stats.activeFacts}</b> active facts</div>
+          <div className="muted">{stats.supersededFacts} superseded · {stats.observations} observations</div>
+        </div>
+      )}
+      <textarea className="memory-input" placeholder="Remember a durable fact…" value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <button className="new-note" onClick={async () => {
+        if (!draft.trim()) return;
+        await api.remember(draft.trim());
+        setDraft("");
+        load();
+      }}>Remember</button>
+      <input className="filter" placeholder="Filter by entity or object…" value={entity} onChange={(e) => setEntity(e.target.value)} />
+      <div className="memory-tabs">
+        {[["active","Active"],["superseded","Superseded"],["","All"]].map(([v,label]) => (
+          <button key={v || "all"} className={status===v?"on":""} onClick={() => setStatus(v)}>{label}</button>
+        ))}
+      </div>
+      {facts.map((f) => (
+        <div key={f.id} className={`memory-fact ${f.status}`} onClick={() => onOpen(f.path)}>
+          <div className="memory-fact-main">{f.predicate.replace(/^favorite:/, "favorite ").replace(/_/g, " ")} <b>{f.object}</b></div>
+          <div className="hit-snip">{f.text}</div>
+          <div className="hit-meta">{f.date} · {f.status} · {Math.round(f.confidence*100)}% · {f.path}</div>
+        </div>
+      ))}
+      {!facts.length && <div className="hint">No matching memories yet.</div>}
+    </div>
+  );
+}
+
 // ---------------- graph ----------------
 
 function GraphView({ onOpen }: { onOpen: (p: string) => void }) {
   const { state } = useStore();
   const [graph, setGraph] = useState<Graph | null>(null);
   const [local, setLocal] = useState<string | null>(null);
+  const [depth, setDepth] = useState(1);
+  const [query, setQuery] = useState("");
+  const [hideOrphans, setHideOrphans] = useState(true);
   useEffect(() => { api.graph().then(setGraph); }, []);
   useEffect(() => { setLocal(state.current); }, [state.current]);
 
-  const { nodes, edges } = useMemo(() => {
-    if (!graph) return { nodes: [], edges: [] };
-    if (!local) return graph;
-    // local graph: current + 1 hop
-    const keep = new Set([local]);
-    for (const e of graph.edges) {
-      if (e.from === local) keep.add(e.to);
-      if (e.to === local) keep.add(e.from);
+  const { nodes, edges, totalNodes } = useMemo(() => {
+    if (!graph) return { nodes: [], edges: [], totalNodes: 0 };
+    let keep = new Set(graph.nodes.map((n) => n.id));
+    if (local) {
+      keep = new Set([local]);
+      let frontier = [local];
+      for (let d = 0; d < depth; d++) {
+        const next: string[] = [];
+        for (const e of graph.edges) {
+          if (frontier.includes(e.from) && !keep.has(e.to)) { keep.add(e.to); next.push(e.to); }
+          if (frontier.includes(e.to) && !keep.has(e.from)) { keep.add(e.from); next.push(e.from); }
+        }
+        frontier = next;
+      }
     }
-    return {
-      nodes: graph.nodes.filter((n) => keep.has(n.id)),
-      edges: graph.edges.filter((e) => keep.has(e.from) && keep.has(e.to)),
-    };
-  }, [graph, local]);
+    if (query.trim()) {
+      const q = query.toLowerCase();
+      const direct = graph.nodes.filter((n) => n.title.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)).map((n) => n.id);
+      const focused = new Set(direct);
+      for (const e of graph.edges) {
+        if (direct.includes(e.from)) focused.add(e.to);
+        if (direct.includes(e.to)) focused.add(e.from);
+      }
+      keep = new Set([...keep].filter((id) => focused.has(id)));
+    }
+    const degree = new Map<string, number>();
+    for (const e of graph.edges) {
+      degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
+      degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
+    }
+    if (hideOrphans) keep = new Set([...keep].filter((id) => (degree.get(id) ?? 0) > 0 || id === local));
+    // Cap the interactive simulation and prefer hubs; Canvas 2D O(n²) physics is
+    // intentionally not presented as a 50k-node global layout.
+    const ranked = graph.nodes
+      .filter((n) => keep.has(n.id))
+      .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.title.localeCompare(b.title));
+    const limited = new Set(ranked.slice(0, 260).map((n) => n.id));
+    const nodes = ranked.filter((n) => limited.has(n.id));
+    const edges = graph.edges.filter((e) => limited.has(e.from) && limited.has(e.to));
+    return { nodes, edges, totalNodes: graph.nodes.length };
+  }, [graph, local, depth, query, hideOrphans]);
 
   return (
     <div className="graph-wrap">
       <div className="graph-bar">
         <button onClick={() => setLocal(null)} className={local ? "" : "on"}>Global</button>
         <button onClick={() => setLocal(state.current)} disabled={!state.current} className={local ? "on" : ""}>Local</button>
-        <span className="muted">{nodes.length} notes · {edges.length} links</span>
+        <button onClick={() => setDepth(1)} className={depth===1?"on":""}>1 hop</button>
+        <button onClick={() => setDepth(2)} className={depth===2?"on":""}>2 hops</button>
+        <label className="graph-check"><input type="checkbox" checked={hideOrphans} onChange={(e) => setHideOrphans(e.target.checked)} /> hide orphans</label>
+        <input className="graph-filter" placeholder="Focus note…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <span className="muted">{nodes.length}/{totalNodes} notes · {edges.length} links</span>
       </div>
       <ForceGraph nodes={nodes} edges={edges} current={local} onOpen={onOpen} />
     </div>
@@ -199,6 +278,15 @@ function ForceGraph({ nodes, edges, current, onOpen }: { nodes: Graph["nodes"]; 
       vx: 0, vy: 0,
     }));
     const idx = new Map(gnodes.map((n, i) => [n.id, i]));
+    const degree = new Map<string, number>();
+    for (const e of edges) {
+      degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
+      degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
+    }
+    const palette = ["#7aa2f7", "#9ece6a", "#e0af68", "#bb9af7", "#7dcfff", "#f7768e"];
+    const rootOf = (id: string) => id.split("/")[0] || "root";
+    const roots = [...new Set(gnodes.map((n) => rootOf(n.id)))];
+    const colorOf = (id: string) => palette[Math.max(0, roots.indexOf(rootOf(id))) % palette.length];
     let raf = 0;
     const styles = getComputedStyle(canvas);
     const cEdge = styles.getPropertyValue("--edge") || "#555";
@@ -216,12 +304,15 @@ function ForceGraph({ nodes, edges, current, onOpen }: { nodes: Graph["nodes"]; 
       ctx.font = "10px -apple-system, sans-serif";
       for (const n of gnodes) {
         const isCur = n.id === current;
-        ctx.fillStyle = isCur ? "#e06c75" : cNode;
+        const deg = degree.get(n.id) ?? 0;
+        ctx.fillStyle = isCur ? "#e06c75" : colorOf(n.id);
         ctx.beginPath();
-        ctx.arc(n.x, n.y, isCur ? 7 : 4.5, 0, 2 * Math.PI);
+        ctx.arc(n.x, n.y, isCur ? 7 : Math.min(8, 3.5 + Math.sqrt(deg)), 0, 2 * Math.PI);
         ctx.fill();
-        ctx.fillStyle = cText;
-        ctx.fillText(n.title.slice(0, 24), n.x + 8, n.y + 4);
+        if (gnodes.length < 90 || deg > 2 || isCur) {
+          ctx.fillStyle = cText;
+          ctx.fillText(n.title.slice(0, 24), n.x + 8, n.y + 4);
+        }
       }
     };
     const step = () => {
@@ -514,6 +605,7 @@ function Main() {
         {icon("tags", "#", "Tags")}
         {icon("graph", "◉", "Graph")}
         {icon("ai", "✦", "Ask / AI")}
+        {icon("memory", "◆", "Memory")}
         <div className="spacer" />
         <button className="abar" title="Toggle theme" onClick={() => dispatch({ type: "theme", theme: state.theme === "dark" ? "light" : "dark" })}>
           {state.theme === "dark" ? "☀" : "☾"}
@@ -525,6 +617,7 @@ function Main() {
         {state.pane === "search" && <SearchPanel onOpen={open} />}
         {state.pane === "tags" && <TagsPanel onTag={(t) => { dispatch({ type: "pane", pane: "search" }); }} />}
         {state.pane === "ai" && <AIPanel onOpen={open} />}
+        {state.pane === "memory" && <MemoryPanel onOpen={open} />}
         {(state.pane === "files" || state.pane === "graph") && <FileTree onOpen={open} refresh={refreshNotes} />}
       </div>
 
@@ -560,13 +653,14 @@ function Main() {
 
       <div className="rightbar">
         <div className="rtabs">
-          {(["backlinks", "outline", "properties"] as const).map((p) => (
+          {(["backlinks", "outline", "memory", "properties"] as const).map((p) => (
             <button key={p} className={state.rightPane === p ? "on" : ""}
               onClick={() => dispatch({ type: "right", pane: p })}>{p[0].toUpperCase() + p.slice(1)}</button>
           ))}
         </div>
         {state.rightPane === "backlinks" && <BacklinksPanel onOpen={open} />}
         {state.rightPane === "outline" && <OutlinePanel />}
+        {state.rightPane === "memory" && <MemoryPanel onOpen={open} />}
         {state.rightPane === "properties" && <PropertiesPanel />}
       </div>
 

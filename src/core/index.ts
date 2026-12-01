@@ -4,7 +4,7 @@ import { join, relative, basename } from "node:path";
 import { watch, type FSWatcher } from "chokidar";
 import { EngramDB, loadConfig, engramDirFor, DEFAULT_CONFIG, type VaultConfig } from "./db.js";
 import { parseNote, type ParsedNote } from "./parse.js";
-import { embed } from "./embed.js";
+import { embed, embedQuery, embeddingSignature } from "./embed.js";
 
 export interface IndexStats {
   scanned: number;
@@ -73,7 +73,7 @@ export class VaultIndexer {
       ),
       insEnt: db.prepare("INSERT OR IGNORE INTO entities(name,canonical) VALUES(?,?)"),
       insCE: db.prepare("INSERT OR IGNORE INTO chunk_entities(chunk_id,entity) VALUES(?,?)"),
-      insFact: db.prepare("INSERT INTO facts(chunk_id,text,date) VALUES(?,?,?)"),
+      insFact: db.prepare("INSERT INTO facts(chunk_id,text,date,subject,predicate,object,valid_from,valid_to,confidence,importance,source) VALUES(?,?,?,?,?,?,?,?,?,?,?)"),
       insLink: db.prepare(
         "INSERT OR REPLACE INTO links(src_path,dst_target,dst_path,kind,line) VALUES(?,?,?,?,?)"
       ),
@@ -175,7 +175,9 @@ export class VaultIndexer {
           }
         }
         for (const f of note.facts) {
-          if (ch.text.includes(f.text.slice(0, 60))) s.insFact.run(cid, f.text, f.date);
+          if (ch.text.includes(f.text.slice(0, 60))) {
+            s.insFact.run(cid, f.text, f.date, f.subject, f.predicate, f.object, f.validFrom ?? null, f.validTo ?? null, f.confidence, f.importance, f.source);
+          }
         }
       });
       for (const l of note.links) {
@@ -213,9 +215,93 @@ export class VaultIndexer {
     if (this.linkIndex.get(base) === relPath) this.linkIndex.delete(base);
   }
 
+  /** Deterministic memory consolidation. Raw notes stay authoritative; this
+   * derives state, supersession, and evidence-backed observations without an
+   * LLM. Rebuilt as a projection, so it can never rewrite user memory. */
+  consolidateMemory(): { activeFacts: number; superseded: number; observations: number } {
+    interface FactRow {
+      id: number; subject: string; predicate: string; object: string; date: string;
+      text: string; status: string; confidence: number; importance: number;
+    }
+    const rows = this.db.db
+      .prepare("SELECT rowid id,subject,predicate,object,date,text,status,confidence,importance FROM facts WHERE subject != ''")
+      .all() as FactRow[];
+    const statePred = /^(favorite:|attribute:|like|love|enjoy|prefer|hate|dislike|uses|work_|lives_in|is_a|graduated_with)/;
+    const groups = new Map<string, FactRow[]>();
+    for (const r of rows) {
+      if (!statePred.test(r.predicate)) continue;
+      const key = `${r.subject.toLowerCase()}|${r.predicate.toLowerCase()}`;
+      groups.set(key, [...(groups.get(key) ?? []), r]);
+    }
+    const superseded = new Set<number>();
+    for (const rs of groups.values()) {
+      const byObject = new Map<string, FactRow[]>();
+      for (const r of rs) {
+        const obj = r.object.toLowerCase().trim();
+        byObject.set(obj, [...(byObject.get(obj) ?? []), r]);
+      }
+      if (byObject.size <= 1) continue;
+      const latestByObject = new Map([...byObject.entries()].map(([obj, list]) => [
+        obj,
+        list.map((r) => r.date).sort().reverse()[0] ?? "",
+      ]));
+      const newest = [...latestByObject.values()].sort().reverse()[0] ?? "";
+      const currentObjects = new Set([...latestByObject.entries()].filter(([, d]) => d === newest).map(([o]) => o));
+      for (const r of rs) {
+        if (!currentObjects.has(r.object.toLowerCase().trim()) && r.date <= newest) superseded.add(r.id);
+      }
+    }
+    const tx = this.db.db.transaction(() => {
+      this.db.db.prepare("UPDATE facts SET status='active' WHERE status='superseded'").run();
+      const mark = this.db.db.prepare("UPDATE facts SET status='superseded' WHERE rowid=?");
+      for (const id of superseded) mark.run(id);
+      this.db.db.prepare("DELETE FROM observations").run();
+      const ins = this.db.db.prepare(
+        `INSERT OR REPLACE INTO observations(subject,predicate,text,status,confidence,evidence_json,valid_from,valid_to,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?)`
+      );
+      const active = rows.filter((r) => !superseded.has(r.id) && statePred.test(r.predicate));
+      const obsGroups = new Map<string, FactRow[]>();
+      for (const r of active) {
+        const key = `${r.subject}|${r.predicate}`;
+        obsGroups.set(key, [...(obsGroups.get(key) ?? []), r]);
+      }
+      const now = new Date().toISOString();
+      for (const [key, list] of obsGroups) {
+        list.sort((a, b) => b.date.localeCompare(a.date));
+        const latest = list[0];
+        const objects = [...new Set(list.filter((r) => r.date === latest.date).map((r) => r.object))];
+        const pred = latest.predicate.replace(/^favorite:/, "favorite ").replace(/^attribute:/, "").replace(/_/g, " ");
+        const text = `${latest.subject} ${pred}: ${objects.join(" or ")}`;
+        const evidence = list.slice(0, 12).map((r) => ({ fact_id: r.id, date: r.date, quote: r.text.slice(0, 240) }));
+        const confidence = Math.min(0.98, latest.confidence + Math.min(0.12, (list.length - 1) * 0.03));
+        const importance = Math.min(1, latest.importance + Math.min(0.15, list.length * 0.02));
+        void importance;
+        ins.run(latest.subject, latest.predicate, text, "active", confidence, JSON.stringify(evidence), latest.date, null, now);
+        void key;
+      }
+    });
+    tx();
+    const observations = (this.db.db.prepare("SELECT count(*) c FROM observations").get() as { c: number }).c;
+    const activeFacts = (this.db.db.prepare("SELECT count(*) c FROM facts WHERE status='active'").get() as { c: number }).c;
+    return { activeFacts, superseded: superseded.size, observations };
+  }
+
   /** Full incremental scan. */
   async scan(opts: { embed?: boolean } = {}): Promise<IndexStats> {
     const t0 = Date.now();
+    if (opts.embed !== false) {
+      // Model/prompt-prefix changes are retrieval-breaking but invisible in the
+      // vector dimension. Record the complete embedding signature and force a
+      // one-time rebuild when it changes.
+      const probe = await embedQuery("embedding configuration probe");
+      if (probe) {
+        const sig = embeddingSignature();
+        const old = (this.db.db.prepare("SELECT value FROM meta WHERE key='embedding_signature'").get() as { value?: string } | undefined)?.value;
+        if (old && old !== sig) this.db.db.exec("DELETE FROM chunks_vec; UPDATE files SET hash=''");
+        this.db.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('embedding_signature',?)").run(sig);
+      }
+    }
     let scanned = 0, indexed = 0, skipped = 0, chunks = 0;
     const seen = new Set<string>();
     const paths: string[] = [];
@@ -240,6 +326,7 @@ export class VaultIndexer {
     scanAll();
     this.rebuildLinkIndex();
     this.resolveLinks();
+    this.consolidateMemory();
     chunks = (this.db.db.prepare("SELECT count(*) c FROM chunks").get() as { c: number }).c;
     let embedded = 0;
     if (opts.embed !== false) embedded = await this.embedPending();
@@ -259,19 +346,52 @@ export class VaultIndexer {
   /** Embed up to `limit` chunks that lack vectors. Returns count embedded. */
   async embedPending(limit = Infinity): Promise<number> {
     let done = 0;
+    let warned = false;
     while (done < limit) {
       if (!this.db.db.open) break;
       const batch = this.db.chunksNeedingEmbeddings(Math.min(64, limit - done));
       if (!batch.length) break;
-      const vecs = await embed(batch.map((b) => b.text));
-      if (!vecs) break; // model unavailable — stay BM25-only
+      // Adaptive sub-batching by total size: one LME-scale chunk can be 10x a
+      // normal note, and a fixed 64-chunk batch of those multiplies into
+      // minutes of embedding work per HTTP call (then times out and silently
+      // disables the vector channel — cost us a full benchmark run).
+      const groups: typeof batch[] = [];
+      let cur: typeof batch = [];
+      let curChars = 0;
+      for (const row of batch) {
+        const len = Math.min(row.text.length, 6000);
+        if (cur.length && (curChars + len > 48_000 || cur.length >= 16)) {
+          groups.push(cur);
+          cur = [];
+          curChars = 0;
+        }
+        cur.push(row);
+        curChars += len;
+      }
+      if (cur.length) groups.push(cur);
+      const vecs: (Float32Array | null)[] = [];
+      let failed = false;
+      for (const g of groups) {
+        const gv = await embed(g.map((b) => b.text));
+        if (!gv) {
+          failed = true;
+          if (!warned) {
+            console.warn("engram: embedding backend unavailable or timed out; vector channel disabled for this pass");
+            warned = true;
+          }
+          break;
+        }
+        vecs.push(...gv);
+      }
+      if (failed || !vecs.length) break;
+      const rows = groups.flat().slice(0, vecs.length);
       const tx = this.db.db.transaction(() => {
-        for (let i = 0; i < batch.length; i++) this.db.insertEmbedding(batch[i].id, vecs[i]);
+        for (let i = 0; i < rows.length; i++) this.db.insertEmbedding(rows[i].id, vecs[i]!);
       });
       tx();
-      done += batch.length;
+      done += rows.length;
       if (this.onProgress)
-        this.onProgress({ phase: "embed", done, total: done + batch.length });
+        this.onProgress({ phase: "embed", done, total: done + rows.length });
     }
     // mark files fully embedded
     if (this.db.db.open && this.db.hasVecTable()) {

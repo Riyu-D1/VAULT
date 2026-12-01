@@ -4,6 +4,7 @@ import { testVault, SAMPLE_NOTES } from "./helpers.js";
 import { search, recall, noteOutline, readSection, related, timeline } from "../src/core/retrieve.js";
 import { writeNote, appendNote, dailyNote, readNote } from "../src/core/vault.js";
 import { loadConfig } from "../src/core/db.js";
+import { listFacts, memoryStats } from "../src/core/memory.js";
 import { join } from "node:path";
 
 const dirs: string[] = [];
@@ -116,6 +117,25 @@ describe("vault ops", () => {
     const text = readNote(dir, "n.md")!;
     expect(text.indexOf("new-in-A")).toBeLessThan(text.indexOf("## B"));
     expect(text.indexOf("new-in-A")).toBeGreaterThan(text.indexOf("a-stuff"));
+    idx.stop();
+  });
+});
+
+describe("memory consolidation", () => {
+  it("extracts structured facts and supersedes older values", async () => {
+    const { idx } = await testVault([
+      { path: "daily/2026-01-01.md", content: "---\ndate: 2026-01-01\n---\n# Day\n\nMy favorite shampoo is Lavender Bar. I use it every morning.\n" },
+      { path: "daily/2026-03-01.md", content: "---\ndate: 2026-03-01\n---\n# Day\n\nMy favorite shampoo is Trader Joe's Tea Tree. I switched this week.\n" },
+    ]);
+    dirs.push(idx.vaultRoot);
+    const stats = memoryStats(idx.db);
+    expect(stats.facts).toBeGreaterThan(0);
+    expect(stats.observations).toBeGreaterThan(0);
+    const facts = listFacts(idx.db, { entity: "shampoo", limit: 20 });
+    const active = facts.filter((f) => f.status === "active");
+    const superseded = facts.filter((f) => f.status === "superseded");
+    expect(active.some((f) => f.object.includes("Trader Joe"))).toBe(true);
+    expect(superseded.some((f) => f.object.includes("Lavender"))).toBe(true);
     idx.stop();
   });
 });

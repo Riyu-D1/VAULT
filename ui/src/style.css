@@ -96,3 +96,16 @@ button, input { font-family: inherit; font-size: inherit; }
 .ai-result { margin-top: 8px; }
 .ai-ctx { white-space: pre-wrap; font-size: 11px; background: var(--bg3); padding: 8px; border-radius: 6px; max-height: 300px; overflow-y: auto; }
 .tl-row { padding: 4px 6px; border-left: 2px solid var(--accent); margin-bottom: 6px; cursor: pointer; }
+
+
+.graph-filter { flex: 0 0 150px; background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; outline: none; }
+.graph-check { color: var(--muted); font-size: 11px; display: flex; gap: 4px; align-items: center; }
+.memory-card { border: 1px solid var(--border); background: var(--bg3); border-radius: 8px; padding: 8px; margin-bottom: 8px; line-height: 1.4; }
+.memory-input { width: 100%; min-height: 68px; resize: vertical; background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px; margin-bottom: 6px; font-family: inherit; }
+.memory-tabs { display: flex; gap: 4px; margin: 4px 0 8px; }
+.memory-tabs button { flex: 1; background: var(--bg3); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 3px 4px; cursor: pointer; font-size: 11px; }
+.memory-tabs button.on { color: var(--accent); border-color: var(--accent); }
+.memory-fact { border-left: 2px solid var(--accent); padding: 5px 6px; margin-bottom: 6px; border-radius: 0 5px 5px 0; cursor: pointer; }
+.memory-fact:hover { background: var(--bg3); }
+.memory-fact.superseded { border-left-color: var(--danger); opacity: 0.72; }
+.memory-fact-main { font-size: 12px; margin-bottom: 2px; }

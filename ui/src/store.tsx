@@ -1,7 +1,7 @@
 import { createContext, useContext, useReducer, type ReactNode } from "react";
 
-export type Pane = "files" | "search" | "tags" | "graph" | "ai";
-export type RightPane = "backlinks" | "outline" | "properties";
+export type Pane = "files" | "search" | "tags" | "graph" | "ai" | "memory";
+export type RightPane = "backlinks" | "outline" | "properties" | "memory";
 
 export interface State {
   current: string | null;

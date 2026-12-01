@@ -71,3 +71,21 @@ Format: date — decision — rationale — alternatives rejected.
   model + judge in every result row so runs are comparable apples-to-apples.
   Known cost: some "I don't have information" answers occur when gold IS in
   context (weak extraction) — reported honestly in RESULTS.md.
+
+- 2026-12-01 — **Typed deterministic memory facts with supersession.** First-person
+  preferences/profile/event statements are extracted without an LLM, typed by
+  predicate, dated, and consolidated into observations. Newer conflicting state
+  supersedes older values while preserving evidence rows. LLM rewriting is
+  rejected for the default path because memory provenance must remain auditable
+  and Markdown remains authoritative.
+- 2026-12-01 — **Query-aware multi-channel retrieval.** Query analysis classifies
+  lookup/preference/update/count/order/temporal intent and parses robust relative
+  dates. Retrieval channels now include BM25-OR, strict-AND, vector, entity graph,
+  title/path, temporal windows, and structured facts. Page-level RRF plus
+  marginal-relevance diversification replaced chunk-level fusion because compound
+  questions need complementary evidence sessions, not five redundant chunks.
+- 2026-12-01 — **Asymmetric embedding prefixes are part of the vector contract.**
+  nomic uses `search_query:`/`search_document:`, e5/bge use `query:`/`passage:`,
+  and Snowflake Arctic uses its retrieval prompt. The full backend+model+prefix
+  signature is stored in SQLite; changes invalidate vectors so stale embeddings
+  are never silently mixed.

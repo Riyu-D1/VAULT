@@ -9,6 +9,19 @@ import { lmeDate, type LocomoConv, locomoSessions } from "./datasets.js";
 
 const esc = (s: string) => s.replace(/\s+/g, " ").trim();
 
+/** LME raw ids leak the answer (`answer_…`). Use positional opaque ids inside
+ * benchmark vaults and expose the mapping only to the evaluator. */
+export function opaqueLmeSessionId(index: number): string {
+  return `s${String(index).padStart(3, "0")}`;
+}
+
+export function lmeGoldOpaqueIds(item: LmeItem): string[] {
+  return item.answer_session_ids
+    .map((raw) => item.haystack_session_ids.indexOf(raw))
+    .filter((i) => i !== -1)
+    .map(opaqueLmeSessionId);
+}
+
 /** Write an LME haystack as session notes; returns vault dir. */
 export function vaultFromLme(root: string, item: LmeItem): string {
   const dir = join(root, item.question_id);
@@ -17,7 +30,7 @@ export function vaultFromLme(root: string, item: LmeItem): string {
   item.haystack_sessions.forEach((session, i) => {
     const date = item.haystack_dates[i] ?? "";
     const iso = lmeDate(date).toISOString().slice(0, 10);
-    const sid = item.haystack_session_ids[i] ?? `s${i}`;
+    const sid = opaqueLmeSessionId(i);
     const body = session
       .map((t) => `**${t.role}**: ${esc(t.content)}`)
       .join("\n\n");

@@ -29,6 +29,14 @@ export interface Chunk {
 export interface ParsedFact {
   text: string;
   date: string; // ISO yyyy-mm-dd (best effort)
+  subject: string;
+  predicate: string;
+  object: string;
+  validFrom?: string;
+  validTo?: string;
+  confidence: number;
+  importance: number;
+  source: string;
 }
 
 export interface ParsedNote {
@@ -224,16 +232,105 @@ export function chunkSections(sections: ParsedSection[]): Chunk[] {
   return chunks;
 }
 
-function extractFacts(text: string): ParsedFact[] {
-  const facts: ParsedFact[] = [];
+function sentencePieces(text: string): { text: string; speaker: string }[] {
+  const out: { text: string; speaker: string }[] = [];
   for (const para of text.split(/\n{2,}/)) {
-    for (const m of para.matchAll(ISO_DATE_RE)) {
-      const s = para.trim().replace(/\s+/g, " ").slice(0, 500);
-      facts.push({ text: s, date: m[1] });
-      break;
+    const m = para.trim().match(/^\*\*(user|assistant|[\w .-]{2,40})\*\*(?:\s+\([^)]*\))?:\s*/i);
+    const speaker = m ? m[1].toLowerCase() : "note";
+    const body = m ? para.trim().slice(m[0].length) : para;
+    for (const piece of body.split(/(?<=[.!?])\s+(?=[A-Z“"'\[])|\n+/)) {
+      const t = piece.trim().replace(/\s+/g, " ");
+      if (t.length > 8) out.push({ text: t, speaker });
     }
   }
-  return facts;
+  return out;
+}
+
+function cleanObject(s: string): string {
+  return s
+    .replace(/^(a|an|the)\s+/i, "")
+    .replace(/\s+(?:and|but|because|so|which|that)\s+.+$/i, "")
+    .replace(/[.!?\s]+$/g, "")
+    .trim()
+    .slice(0, 140);
+}
+
+function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
+  const facts: ParsedFact[] = [];
+  const push = (
+    piece: { text: string; speaker: string },
+    predicate: string,
+    object: string,
+    confidence: number,
+    importance: number,
+    subject = "user"
+  ) => {
+    const obj = cleanObject(object);
+    if (!obj || obj.length < 2) return;
+    const iso = piece.text.match(ISO_DATE_RE)?.[1];
+    const month = new RegExp(MONTH_DATE_RE.source).exec(piece.text);
+    let date = iso ?? fallbackDate ?? "";
+    if (!iso && month) {
+      const mo = MONTHS[month[1].toLowerCase()];
+      if (mo) date = parseDateish(+month[3], mo, +month[2]);
+    }
+    if (!date) return;
+    const usedTo = /\b(used to|no longer|not anymore|previously|before)\b/i.test(piece.text);
+    const nowish = /\b(now|currently|these days|recently|today)\b/i.test(piece.text);
+    facts.push({
+      text: piece.text.slice(0, 500),
+      date,
+      subject,
+      predicate,
+      object: obj,
+      validFrom: usedTo ? undefined : date,
+      validTo: usedTo ? date : undefined,
+      confidence: confidence + (nowish ? 0.08 : 0),
+      importance,
+      source: piece.speaker,
+    });
+  };
+
+  for (const piece of sentencePieces(text)) {
+    const t = piece.text;
+    // Assistant-authored first-person text is not a user memory. Assistant
+    // statements can still become low-confidence dated mentions below.
+    if (piece.speaker !== "assistant") {
+      let m: RegExpMatchArray | null;
+      if ((m = t.match(/\b(?:my|our)\s+(?:favorite|favourite)\s+([\w' -]{2,45}?)\s+(?:is|was)\s+([^.;!?]{2,140})/i))) {
+        push(piece, `favorite:${m[1].toLowerCase().trim()}`, m[2], 0.93, 0.9);
+      }
+      if ((m = t.match(/\bi\s+(really\s+)?(like|love|enjoy|prefer|hate|dislike)\s+([^.;!?]{2,140})/i))) {
+        push(piece, m[2].toLowerCase(), m[3], 0.9, 0.82);
+      }
+      if ((m = t.match(/\bmy\s+([\w' -]{2,45}?)\s+(?:is|was)\s+([^.;!?]{2,140})/i))) {
+        push(piece, `attribute:${m[1].toLowerCase().trim()}`, m[2], 0.88, 0.82);
+      }
+      if ((m = t.match(/\bi(?:'m| am)\s+(?:a|an)\s+([^.;!?]{2,100})/i))) {
+        push(piece, "is_a", m[1], 0.78, 0.72);
+      }
+      if ((m = t.match(/\bi\s+(?:currently\s+)?use\s+([^.;!?]{2,120})/i))) push(piece, "uses", m[1], 0.86, 0.78);
+      if ((m = t.match(/\bi\s+work\s+(at|for|as)\s+([^.;!?]{2,120})/i))) push(piece, `work_${m[1].toLowerCase()}`, m[2], 0.9, 0.86);
+      if ((m = t.match(/\bi\s+live\s+in\s+([^.;!?]{2,100})/i))) push(piece, "lives_in", m[1], 0.9, 0.84);
+      if ((m = t.match(/\bi\s+graduated\s+with\s+([^.;!?]{2,100})/i))) push(piece, "graduated_with", m[1], 0.92, 0.82);
+      if ((m = t.match(/\bi\s+(adopted|started(?:\s+taking)?|attended|watched|went to|completed|joined|had|scheduled)\s+([^.;!?]{2,140})/i))) {
+        push(piece, m[1].toLowerCase().replace(/\s+/g, "_"), m[2], 0.74, 0.68);
+      }
+    }
+    // Preserve dated statements as lower-confidence episodic facts even when
+    // no semantic pattern fires. This keeps temporal evidence retrievable.
+    if (ISO_DATE_RE.test(t) || MONTH_DATE_RE.test(t) || fallbackDate) {
+      const already = facts.some((f) => f.text === t.slice(0, 500));
+      if (!already) push(piece, "mentioned", t.slice(0, 180), 0.42, 0.36, piece.speaker === "assistant" ? "assistant" : "user");
+    }
+  }
+  const seen = new Set<string>();
+  return facts.filter((f) => {
+    const key = `${f.subject}|${f.predicate}|${f.object}|${f.date}|${f.text.slice(0, 80)}`.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 400);
 }
 
 function extractEntities(links: ParsedLink[], text: string): string[] {
@@ -304,7 +401,7 @@ export function parseNote(path: string, raw: string): ParsedNote {
     (typeof fm.title === "string" && fm.title) ||
     (firstH1 ? firstH1[1].trim() : path.replace(/\.md$/i, "").split("/").pop()!);
   const dates = collectDates(path, fm, body);
-  const facts = extractFacts(body);
+  const facts = extractFacts(body, dates[0]);
   const entities = extractEntities(links, body);
   return {
     path,

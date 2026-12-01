@@ -38,6 +38,28 @@ export interface Graph {
   edges: { from: string; to: string; kind: string }[];
 }
 
+export interface MemoryFact {
+  id: number;
+  path: string;
+  text: string;
+  date: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  status: string;
+  confidence: number;
+  importance: number;
+  source: string;
+}
+
+export interface MemoryStats {
+  facts: number;
+  activeFacts: number;
+  supersededFacts: number;
+  observations: number;
+  entities: number;
+}
+
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
@@ -84,4 +106,17 @@ export const api = {
   timeline: (entity: string) =>
     req<{ date: string; path: string; text: string }[]>(`/api/timeline/${encodeURIComponent(entity)}`),
   reindex: () => req("/api/reindex", { method: "POST" }),
+  memoryStats: () => req<MemoryStats>("/api/memory/stats"),
+  memoryFacts: (entity?: string, status?: string) => {
+    const qs = new URLSearchParams();
+    if (entity) qs.set("entity", entity);
+    if (status) qs.set("status", status);
+    return req<MemoryFact[]>(`/api/memory/facts?${qs.toString()}`);
+  },
+  remember: (content: string) =>
+    req<{ path: string; remembered: string }>("/api/memory/remember", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    }),
 };

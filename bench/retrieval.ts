@@ -1,0 +1,238 @@
+// Retrieval-only benchmark: measure gold-session recall without paying for an
+// answer or judge model. This is the fast iteration loop for ranking changes.
+//
+//   ENGRAM_EMBED_BACKEND=none npx tsx bench/retrieval.ts --dataset lme_s --stride 20
+//
+// Metrics follow LongMemEval's retrieval evaluation convention: abstention
+// questions are excluded, sessions are deduplicated in rank order, recall_all@k
+// requires every gold session in the top-k distinct retrieved sessions.
+
+import { parseArgs } from "node:util";
+import { mkdirSync, appendFileSync, writeFileSync, rmSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { performance } from "node:perf_hooks";
+import { search, type Hit } from "../src/core/retrieve.js";
+import { loadLongMemEval, loadLocomo, lmeDate, type LmeItem, type LocomoConv } from "./lib/datasets.js";
+import { vaultFromLme, vaultFromLocomo, indexVault, lmeGoldOpaqueIds } from "./lib/ingest.js";
+
+const BENCH = dirname(fileURLToPath(import.meta.url));
+const WORK = process.env.BENCH_WORK_DIR || join(BENCH, "work");
+const OUT = process.env.BENCH_OUT_DIR || join(BENCH, "out");
+
+const { values: args } = parseArgs({
+  options: {
+    dataset: { type: "string", default: "lme_s" },
+    stride: { type: "string", default: "1" },
+    offset: { type: "string", default: "0" },
+    limit: { type: "string" },
+    subset: { type: "string" },
+    k: { type: "string", default: "5" },
+    budget: { type: "string", default: "12000" },
+    snippet: { type: "string", default: "180" },
+    embed: { type: "boolean", default: false },
+    candidates: { type: "string", default: "80" },
+    tag: { type: "string" },
+  },
+});
+
+const stride = args.subset ? 1 : +args.stride!;
+const offset = +args.offset!;
+const limit = args.subset ? +args.subset : args.limit ? +args.limit : Infinity;
+const topK = +args.k!;
+const budgetTokens = +args.budget!;
+const snippetTokens = +args.snippet!;
+const candidates = +args.candidates!;
+const runName = args.tag ?? `retrieval_${args.dataset}${args.embed ? "_hybrid" : "_bm25"}`;
+
+interface Row {
+  qid: string;
+  type: string;
+  gold: string[];
+  retrieved: string[];
+  goldRanks: Record<string, number | null>;
+  recallAll: boolean;
+  recallAny: boolean;
+  recallFrac: number;
+  ndcg: number;
+  ms: number;
+  hits: { rank: number; session: string; path: string; score: number; channels: string[] }[];
+}
+
+function sessionFromPath(path: string): string {
+  const name = path.split("/").pop()!.replace(/\.md$/i, "");
+  // LME/LoCoMo ingest names files `${iso}_${sid}`; ISO dates are 10 chars.
+  return name.length > 11 ? name.slice(11) : name;
+}
+
+function hitSessions(hits: Hit[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const h of hits) {
+    const sid = sessionFromPath(h.path);
+    if (!seen.has(sid)) {
+      seen.add(sid);
+      out.push(sid);
+    }
+  }
+  return out;
+}
+
+function scoreRow(
+  qid: string,
+  type: string,
+  gold: string[],
+  hits: Hit[],
+  ms: number
+): Row {
+  const retrieved = hitSessions(hits).slice(0, topK);
+  const ranks: Record<string, number | null> = {};
+  let found = 0;
+  for (const g of gold) {
+    const r = retrieved.indexOf(g);
+    ranks[g] = r === -1 ? null : r + 1;
+    if (r !== -1) found++;
+  }
+  let dcg = 0;
+  retrieved.forEach((sid, i) => {
+    if (gold.includes(sid)) dcg += 1 / Math.log2(i + 2);
+  });
+  const ideal = Math.min(gold.length, topK);
+  let idcg = 0;
+  for (let i = 0; i < ideal; i++) idcg += 1 / Math.log2(i + 2);
+  return {
+    qid,
+    type,
+    gold,
+    retrieved,
+    goldRanks: ranks,
+    recallAll: gold.length > 0 && found === gold.length,
+    recallAny: found > 0,
+    recallFrac: gold.length ? found / gold.length : 0,
+    ndcg: idcg ? dcg / idcg : 0,
+    ms,
+    hits: hits.slice(0, Math.max(topK, 12)).map((h, i) => ({
+      rank: i + 1,
+      session: sessionFromPath(h.path),
+      path: h.path,
+      score: +h.score.toFixed(6),
+      channels: h.channels,
+    })),
+  };
+}
+
+function summarize(rows: Row[]) {
+  const scored = rows.filter((r) => r.gold.length);
+  const byType = new Map<string, Row[]>();
+  for (const r of scored) {
+    const key = r.type.replace(/\/abs$/, "");
+    byType.set(key, [...(byType.get(key) ?? []), r]);
+  }
+  const agg = (rs: Row[]) => ({
+    n: rs.length,
+    recall_all: rs.filter((r) => r.recallAll).length / Math.max(1, rs.length),
+    recall_any: rs.filter((r) => r.recallAny).length / Math.max(1, rs.length),
+    recall_frac: rs.reduce((a, r) => a + r.recallFrac, 0) / Math.max(1, rs.length),
+    ndcg: rs.reduce((a, r) => a + r.ndcg, 0) / Math.max(1, rs.length),
+    ms_p50: rs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(rs.length / 2)] ?? 0,
+  });
+  return {
+    k: topK,
+    total_rows: rows.length,
+    scored_rows: scored.length,
+    excluded_abstention: rows.length - scored.length,
+    overall: agg(scored),
+    by_type: Object.fromEntries([...byType.entries()].sort().map(([t, rs]) => [t, agg(rs)])),
+  };
+}
+
+async function retrieveLme(item: LmeItem): Promise<Row> {
+  const dir = vaultFromLme(WORK, item);
+  const idx = await indexVault(dir, args.embed);
+  try {
+    const t0 = performance.now();
+    const hits = await search(idx.db, item.question, {
+      budgetTokens,
+      snippetTokens,
+      k: candidates,
+      embed: args.embed,
+      now: lmeDate(item.question_date),
+    });
+    const ms = performance.now() - t0;
+    const gold = item.question_id.endsWith("_abs") ? [] : lmeGoldOpaqueIds(item);
+    return scoreRow(item.question_id, item.question_type, gold, hits, ms);
+  } finally {
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function locomoGoldSessions(conv: LocomoConv, evidence: string[]): string[] {
+  // Evidence dialog ids look like D3:14 — session_3, turn 14.
+  return [...new Set(evidence.map((e) => {
+    const m = e.match(/^D(\d+):/);
+    return m ? `session_${m[1]}` : e;
+  }))];
+}
+
+async function runLme() {
+  const data = loadLongMemEval("s");
+  const items = data.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(WORK, { recursive: true });
+  const outFile = join(OUT, `${runName}.jsonl`);
+  writeFileSync(outFile, "");
+  const rows: Row[] = [];
+  for (const [i, item] of items.entries()) {
+    const row = await retrieveLme(item);
+    rows.push(row);
+    appendFileSync(outFile, JSON.stringify(row) + "\n");
+    console.log(`${i + 1}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
+  }
+  const summary = summarize(rows);
+  writeFileSync(outFile.replace(/\.jsonl$/, ".summary.json"), JSON.stringify(summary, null, 2));
+  console.log(JSON.stringify(summary, null, 2));
+}
+
+async function runLocomo() {
+  const convs = loadLocomo();
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(WORK, { recursive: true });
+  const outFile = join(OUT, `${runName}.jsonl`);
+  writeFileSync(outFile, "");
+  const rows: Row[] = [];
+  for (const conv of convs) {
+    const qas = conv.qa
+      .filter((q) => q.category >= 1 && q.category <= 4)
+      .filter((_, i) => (i + offset) % stride === 0)
+      .slice(0, limit);
+    if (!qas.length) continue;
+    const dir = vaultFromLocomo(WORK, conv);
+    const idx = await indexVault(dir, args.embed);
+    try {
+      for (const [qi, qa] of qas.entries()) {
+        const t0 = performance.now();
+        const hits = await search(idx.db, qa.question, {
+          budgetTokens,
+          snippetTokens,
+          k: candidates,
+          embed: args.embed,
+        });
+        const ms = performance.now() - t0;
+        const row = scoreRow(`${conv.sample_id}#${qi}`, `cat${qa.category}`, locomoGoldSessions(conv, qa.evidence ?? []), hits, ms);
+        rows.push(row);
+        appendFileSync(outFile, JSON.stringify(row) + "\n");
+      }
+    } finally {
+      idx.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    console.log(`${conv.sample_id}: cumulative rows ${rows.length}`);
+  }
+  const summary = summarize(rows);
+  writeFileSync(outFile.replace(/\.jsonl$/, ".summary.json"), JSON.stringify(summary, null, 2));
+  console.log(JSON.stringify(summary, null, 2));
+}
+
+if (args.dataset === "locomo") await runLocomo();
+else await runLme();

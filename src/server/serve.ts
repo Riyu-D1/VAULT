@@ -32,7 +32,28 @@ import { loadConfig } from "../core/db.js";
 export function createApp(idx: VaultIndexer) {
   const app = new Hono();
   const cfg = loadConfig(idx.vaultRoot);
-  app.use("/api/*", cors());
+  // The server is local-first, but localhost is still a trust boundary: browsers
+  // on the machine can otherwise coerce cross-origin requests into reading or
+  // writing memory. Same-origin UI needs no CORS; explicit localhost origins are
+  // allowed for development, and everything else is denied.
+  app.use("/api/*", cors({
+    origin: (origin) => {
+      if (!origin) return "";
+      try {
+        const u = new URL(origin);
+        return ["localhost", "127.0.0.1", "::1"].includes(u.hostname) ? origin : "";
+      } catch {
+        return "";
+      }
+    },
+  }));
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "no-referrer");
+    c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  });
 
   // ---------- memory / retrieval ----------
   app.post("/api/recall", async (c) => {

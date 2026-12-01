@@ -1,6 +1,16 @@
 import type { EngramDB, ChunkRow } from "./db.js";
 import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
+import {
+  analyzeQuery,
+  parseTemporalConstraint,
+  queryTerms,
+  termCoverage,
+  type QueryAnalysis,
+  type TemporalConstraint,
+} from "./query.js";
+
+export { queryTerms };
 
 export interface RecallOptions {
   budgetTokens?: number;
@@ -8,6 +18,7 @@ export interface RecallOptions {
   k?: number; // candidates per channel
   now?: Date; // reference "now" for relative date queries (bench injects question_date)
   embed?: boolean; // set false to force lexical-only (tests, or pre-embedding)
+  maxHits?: number; // hard output cap independent of token budget (default 12)
   since?: string; // explicit ISO date range override (beats query parsing)
   until?: string;
 }
@@ -23,112 +34,40 @@ export interface Hit {
   channels: string[];
   dates: string[];
   tokens: number; // snippet tokens actually emitted
+  confidence?: "strong" | "moderate" | "weak";
 }
 
-const STOPWORDS = new Set(
-  ("a an the and or but of to in on for with at by from as is was were are be been " +
-    "it its this that these those i you he she we they me my your his her our their " +
-    "do does did done have has had not no yes what when where who whom why how which " +
-    "can could will would should may might must about into over under again once").split(" ")
-);
-
-export function queryTerms(q: string): string[] {
-  return [
-    ...new Set(
-      q
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
-        .split(/\s+/)
-        .filter((t) => t.length > 1 && !STOPWORDS.has(t))
-    ),
-  ];
-}
-
-// ---------- temporal parsing ----------
-
+// Backwards-compatible wrapper for callers of the pre-query-analysis API.
 export interface Temporal {
-  since?: string; // ISO
-  until?: string; // ISO
+  since?: string;
+  until?: string;
   preferRecent: boolean;
 }
-
-const MONTHS: Record<string, number> = {
-  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
-  july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
-};
-const iso = (d: Date) => d.toISOString().slice(0, 10);
-
 export function parseTemporal(q: string, now: Date): Temporal {
-  const t: Temporal = { preferRecent: false };
-  const lower = q.toLowerCase();
-  // explicit ISO dates / years / month-year
-  const isoM = lower.match(/\b(\d{4})-(\d{2})(?:-(\d{2}))?\b/);
-  if (isoM) {
-    const d = isoM[3] ? +isoM[3] : 1;
-    t.since = `${isoM[1]}-${isoM[2]}-${String(d).padStart(2, "0")}`;
-    const end = new Date(Date.UTC(+isoM[1], +isoM[2], isoM[3] ? +isoM[3] + 1 : 0));
-    end.setUTCDate(end.getUTCDate() - 1);
-    t.until = iso(end);
-    return t;
-  }
-  const myM = lower.match(
-    /\b(january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+(\d{4}))?\b/
-  );
-  if (myM) {
-    const y = myM[2] ? +myM[2] : now.getUTCFullYear();
-    const mo = MONTHS[myM[1]];
-    t.since = `${y}-${String(mo).padStart(2, "0")}-01`;
-    const end = new Date(Date.UTC(y, mo, 1));
-    end.setUTCDate(end.getUTCDate() - 1);
-    t.until = iso(end);
-    return t;
-  }
-  const yearM = lower.match(/\b(20\d{2})\b/);
-  if (yearM) {
-    t.since = `${yearM[1]}-01-01`;
-    t.until = `${yearM[1]}-12-31`;
-    return t;
-  }
-  // relative windows
-  const daysAgo = (n: number) => iso(new Date(now.getTime() - n * 86400_000));
-  const relM = lower.match(
-    /\b(?:in the (?:last|past)|past|last)\s+(\d+)?\s*(day|week|month|year)s?\b/
-  );
-  if (relM) {
-    const n = relM[1] ? +relM[1] : 1;
-    const mult = { day: 1, week: 7, month: 30, year: 365 }[relM[2] as "day" | "week" | "month" | "year"];
-    t.since = daysAgo(n * mult);
-    t.until = iso(now);
-    return t;
-  }
-  if (/\b(yesterday|today|recent|recently|latest|currently|now|most recent|this week|this month)\b/.test(lower)) {
-    t.preferRecent = true;
-    if (lower.includes("yesterday")) {
-      t.since = daysAgo(1);
-      t.until = iso(now);
-    } else if (lower.includes("this week")) {
-      t.since = daysAgo(7);
-      t.until = iso(now);
-    } else if (lower.includes("this month")) {
-      t.since = daysAgo(30);
-      t.until = iso(now);
-    }
-  }
-  return t;
+  const t = parseTemporalConstraint(q, now);
+  return { since: t.since, until: t.until, preferRecent: t.preferRecent };
 }
 
-// ---------- channels ----------
+// ---------- retrieval channels ----------
+
+type ChannelName = "bm25" | "strict" | "vec" | "graph" | "temporal" | "title" | "facts";
+type ChannelRanks = Map<number, number>;
+type Channels = Record<ChannelName, ChannelRanks>;
 
 interface Candidate {
   chunk: ChunkRow;
-  rank: Partial<Record<"bm25" | "vec" | "graph", number>>;
+  rank: Partial<Record<ChannelName, number>>;
 }
 
-function ftsQuery(terms: string[]): string {
-  return terms.map((t) => `"${t.replace(/"/g, "")}"*`).join(" OR ");
+function escapeFtsTerm(t: string): string {
+  return `"${t.replace(/"/g, "")}"*`;
 }
 
-function bm25Candidates(db: EngramDB, q: string, k: number): Map<number, number> {
+function ftsQuery(terms: string[], op: "OR" | "AND" = "OR"): string {
+  return terms.map(escapeFtsTerm).join(` ${op} `);
+}
+
+function bm25Candidates(db: EngramDB, q: string, k: number, op: "OR" | "AND" = "OR"): ChannelRanks {
   const terms = queryTerms(q);
   if (!terms.length) return new Map();
   try {
@@ -139,14 +78,14 @@ function bm25Candidates(db: EngramDB, q: string, k: number): Map<number, number>
          WHERE chunks_fts MATCH ?
          ORDER BY rank LIMIT ?`
       )
-      .all(ftsQuery(terms), k) as { id: number; rank: number }[];
+      .all(ftsQuery(terms, op), k) as { id: number; rank: number }[];
     return new Map(rows.map((r, i) => [r.id, i + 1]));
   } catch {
     return new Map();
   }
 }
 
-async function vecCandidates(db: EngramDB, q: string, k: number): Promise<Map<number, number>> {
+async function vecCandidates(db: EngramDB, q: string, k: number): Promise<ChannelRanks> {
   if (!db.hasVecTable()) return new Map();
   const v = await embedQuery(q);
   if (!v) return new Map();
@@ -159,27 +98,29 @@ async function vecCandidates(db: EngramDB, q: string, k: number): Promise<Map<nu
     chunk_id: number;
     distance: number;
   }[];
-  const map = new Map<number, number>();
+  const map: ChannelRanks = new Map();
   rows.forEach((r, i) => {
-    if (r.distance < 0.75) map.set(r.chunk_id, i + 1);
+    if (r.distance < 0.78) map.set(r.chunk_id, i + 1);
   });
   return map;
 }
 
-function graphCandidates(db: EngramDB, q: string, k: number): Map<number, number> {
+function graphCandidates(db: EngramDB, q: string, k: number, analysis: QueryAnalysis): ChannelRanks {
   const lower = q.toLowerCase();
-  const terms = queryTerms(q);
-  const map = new Map<number, number>();
-  // entities mentioned in query
+  const map: ChannelRanks = new Map();
   const ents = db.db
     .prepare("SELECT name, canonical FROM entities")
     .all() as { name: string; canonical: string }[];
-  const matched = ents.filter(
-    (e) => lower.includes(e.name) || lower.includes(e.canonical) ||
-      terms.some((t) => e.name === t || e.name.startsWith(t + " "))
-  );
+  // Require a real entity-string mention. The previous implementation also
+  // accepted one-token prefixes, which made common capitalized words a noisy
+  // graph vote on nearly every query.
+  const matched = ents.filter((e) => {
+    const n = e.name.toLowerCase();
+    if (n.length < 3) return false;
+    return lower.includes(n) || analysis.entities.some((ae) => ae.toLowerCase() === n);
+  });
   if (!matched.length) return map;
-  const entNames = matched.map((e) => e.name);
+  const entNames = matched.map((e) => e.name).slice(0, 12);
   const ph = entNames.map(() => "?").join(",");
   const rows = db.db
     .prepare(
@@ -188,7 +129,6 @@ function graphCandidates(db: EngramDB, q: string, k: number): Map<number, number
     )
     .all(...entNames, k) as { chunk_id: number; n: number }[];
   rows.forEach((r, i) => map.set(r.chunk_id, i + 1));
-  // 1-hop link expansion: chunks in notes linked to/from notes of matched entities
   const linkRows = db.db
     .prepare(
       `SELECT DISTINCT c.id FROM chunks c
@@ -208,7 +148,98 @@ function graphCandidates(db: EngramDB, q: string, k: number): Map<number, number
   return map;
 }
 
-// ---------- fusion + packing ----------
+function titleCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
+  const needles = [
+    ...analysis.phrases,
+    ...analysis.entities,
+    ...analysis.rareTerms.filter((t) => t.length >= 4).slice(0, 5),
+  ].map((s) => s.toLowerCase()).filter((s) => s.length >= 3);
+  if (!needles.length) return new Map();
+  const rows = db.db
+    .prepare(
+      `SELECT c.id, c.path, c.heading_path, f.title FROM chunks c JOIN files f ON f.path=c.path`
+    )
+    .all() as { id: number; path: string; heading_path: string; title: string }[];
+  const scored: { id: number; n: number; best: number }[] = [];
+  for (const row of rows) {
+    const hay = `${row.title}\n${row.path}\n${row.heading_path}`.toLowerCase();
+    let n = 0;
+    let best = 999;
+    needles.forEach((needle, i) => {
+      if (hay.includes(needle)) {
+        n++;
+        best = Math.min(best, i);
+      }
+    });
+    if (n) scored.push({ id: row.id, n, best });
+  }
+  scored.sort((a, b) => b.n - a.n || a.best - b.best);
+  return new Map(scored.slice(0, k).map((r, i) => [r.id, i + 1]));
+}
+
+function primaryDate(chunk: ChunkRow): string {
+  return (chunk.dates || "").split(",")[0]?.trim() ?? "";
+}
+
+function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: number): ChannelRanks {
+  const map: ChannelRanks = new Map();
+  if (!temporal.explicit && !temporal.preferRecent) return map;
+  let rows: { id: number }[] = [];
+  if (temporal.since || temporal.until) {
+    const clauses: string[] = [];
+    const args: unknown[] = [];
+    if (temporal.since) {
+      clauses.push("substr(dates,1,10) >= ?");
+      args.push(temporal.since);
+    }
+    if (temporal.until) {
+      clauses.push("substr(dates,1,10) <= ?");
+      args.push(temporal.until);
+    }
+    rows = db.db
+      .prepare(`SELECT id FROM chunks WHERE dates != '' AND ${clauses.join(" AND ")} ORDER BY substr(dates,1,10) DESC LIMIT ?`)
+      .all(...args, k) as { id: number }[];
+  } else if (temporal.preferRecent) {
+    rows = db.db
+      .prepare("SELECT id FROM chunks WHERE dates != '' ORDER BY substr(dates,1,10) DESC LIMIT ?")
+      .all(Math.floor(k / 2)) as { id: number }[];
+  }
+  rows.forEach((r, i) => map.set(r.id, i + 1));
+  return map;
+}
+
+function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
+  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number }[] = [];
+  try {
+    rows = db.db
+      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance FROM facts ORDER BY date DESC LIMIT 4000")
+      .all() as typeof rows;
+  } catch {
+    return new Map();
+  }
+  if (!rows.length) return new Map();
+  const scored = rows
+    .map((r) => {
+      const cov = termCoverage(analysis.terms, r.text + " " + r.object + " " + r.predicate);
+      const rare = termCoverage(analysis.rareTerms, r.text + " " + r.object);
+      let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
+      if (r.predicate === "mentioned") score -= 0.14;
+      if (analysis.cues.preference && /^(favorite:|like|love|enjoy|prefer)/.test(r.predicate)) score += 0.18;
+      if (analysis.type === "update") score += r.status === "active" ? 0.16 : -0.16;
+      else score += r.status === "active" ? 0.08 : -0.08;
+      if (analysis.temporal.explicit && r.date) {
+        const inRange = (!analysis.temporal.since || r.date >= analysis.temporal.since) && (!analysis.temporal.until || r.date <= analysis.temporal.until);
+        score += inRange ? 0.16 : -0.16;
+      }
+      return { ...r, score };
+    })
+    .filter((r) => r.score > 0.24)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, k);
+  return new Map(scored.map((r, i) => [r.chunk_id, i + 1]));
+}
+
+// ---------- fusion, reranking, packing ----------
 
 const RRF_K = 60;
 
@@ -223,7 +254,6 @@ function dateOverlap(dates: string[], since?: string, until?: string): boolean {
 
 function trimToTokens(text: string, max: number): string {
   if (countTokens(text) <= max) return text;
-  // cheap approx trim: ~4 chars/token then refine once
   let s = text.slice(0, max * 4);
   while (countTokens(s) > max && s.length > 40) s = s.slice(0, Math.floor(s.length * 0.9));
   return s.trimEnd() + " …";
@@ -232,8 +262,7 @@ function trimToTokens(text: string, max: number): string {
 /**
  * Snippet extraction: when a chunk exceeds the snippet budget, keep the window
  * with the densest cluster of query-term matches rather than always the head —
- * otherwise answers buried mid-chunk never reach the agent (Obsidian-style
- * search results do the same).
+ * otherwise answers buried mid-chunk never reach the agent.
  */
 function bestWindow(text: string, terms: string[], maxTok: number): string {
   if (countTokens(text) <= maxTok) return text;
@@ -252,7 +281,6 @@ function bestWindow(text: string, terms: string[], maxTok: number): string {
   const leadIn = Math.floor(maxChars * 0.3);
   let bestStart = 0;
   let bestScore = -1;
-  // two-pointer over sorted match offsets: for each match as anchor, score the window
   let lo = 0;
   for (let hi = 0; hi < offs.length; hi++) {
     const start = Math.max(0, Math.min(offs[hi] - leadIn, text.length - maxChars));
@@ -262,7 +290,6 @@ function bestWindow(text: string, terms: string[], maxTok: number): string {
       bestStart = start;
     }
   }
-  // snap start to a nearby line boundary for readability
   const nl = text.lastIndexOf("\n", bestStart + 80);
   if (nl >= bestStart) bestStart = nl + 1;
   let end = bestStart + maxChars;
@@ -285,94 +312,189 @@ export async function search(
 
 interface FusedResult {
   hits: Hit[];
-  temporal: Temporal;
+  temporal: TemporalConstraint;
 }
 
-export async function fusedQuery(
-  db: EngramDB,
-  query: string,
-  opts: RecallOptions = {}
-): Promise<FusedResult> {
-  const k = opts.k ?? 40;
-  const now = opts.now ?? new Date();
-  const temporal = parseTemporal(query, now);
-  if (opts.since || opts.until) {
-    if (opts.since) temporal.since = opts.since;
-    if (opts.until) temporal.until = opts.until;
+interface PageCandidate {
+  path: string;
+  chunks: ChunkRow[];
+  ranks: Partial<Record<ChannelName, number>>;
+  fused: number;
+  heuristic: number;
+  final: number;
+  rep: ChunkRow;
+  channels: string[];
+}
+
+function channelWeights(analysis: QueryAnalysis): Record<ChannelName, number> {
+  const temporalHeavy = analysis.type === "temporal" || analysis.type === "count";
+  return {
+    bm25: 1.0,
+    strict: 0.85,
+    vec: 1.0,
+    graph: analysis.entities.length ? 0.5 : 0.3,
+    temporal: temporalHeavy ? 0.8 : 0.35,
+    title: 0.65,
+    facts: analysis.type === "update" || temporalHeavy ? 1.15 : 0.75,
+  };
+}
+
+function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  const cov = termCoverage(analysis.terms, chunk.text);
+  const rare = termCoverage(analysis.rareTerms, chunk.text);
+  let s = cov.coverage * 0.45 + rare.coverage * 0.35;
+  const lower = chunk.text.toLowerCase();
+  for (const p of analysis.phrases) if (lower.includes(p.toLowerCase())) s += 0.18;
+  for (const e of analysis.entities) if (lower.includes(e.toLowerCase())) s += 0.12;
+  if (analysis.cues.preference && /\b(favorite|favourite|prefer|preferred|like|love|enjoy|hate|dislike|into|fan of)\b/i.test(chunk.text)) s += 0.1;
+  if (analysis.cues.numeric && /\b\d+(?:\.\d+)?\b/.test(chunk.text)) s += 0.08;
+  if (analysis.cues.date && /\b(\d{4}-\d{2}-\d{2}|january|february|march|april|may|june|july|august|september|october|november|december|yesterday|today|tomorrow)\b/i.test(chunk.text)) s += 0.08;
+  if (analysis.cues.userCentric) {
+    const userLines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+    const hit = userLines.some((l) => analysis.rareTerms.some((t) => l.toLowerCase().includes(t)));
+    if (hit) s += 0.1;
   }
-  const vec =
-    opts.embed === false ? new Map<number, number>() : await vecCandidates(db, query, k);
-  const graph = graphCandidates(db, query, k);
-  const bm25 = bm25Candidates(db, query, k);
-  return { hits: packHits(db, query, { bm25, vec, graph }, temporal, opts), temporal };
+  // Proximity: two or more discriminative terms close together are much more
+  // valuable than the same terms scattered across a long session.
+  const positions = analysis.rareTerms
+    .map((t) => lower.indexOf(t))
+    .filter((x) => x >= 0)
+    .sort((a, b) => a - b);
+  if (positions.length >= 2) {
+    const span = positions[positions.length - 1] - positions[0] + 1;
+    s += Math.min(0.16, (positions.length * 90) / Math.max(160, span) * 0.16);
+  }
+  return s;
+}
+
+function fusePages(
+  rows: ChunkRow[],
+  channels: Channels,
+  analysis: QueryAnalysis,
+  now: Date
+): PageCandidate[] {
+  const weights = channelWeights(analysis);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const pages = new Map<string, PageCandidate>();
+  const ensure = (chunk: ChunkRow): PageCandidate => {
+    let p = pages.get(chunk.path);
+    if (!p) {
+      p = { path: chunk.path, chunks: [], ranks: {}, fused: 0, heuristic: 0, final: 0, rep: chunk, channels: [] };
+      pages.set(chunk.path, p);
+    }
+    return p;
+  };
+
+  const pageRanks = new Map<string, Partial<Record<ChannelName, number>>>();
+  for (const [name, ranks] of Object.entries(channels) as [ChannelName, ChannelRanks][]) {
+    for (const [cid, rank] of ranks) {
+      const chunk = byId.get(cid);
+      if (!chunk) continue;
+      const pr = (pageRanks.get(chunk.path) ?? {});
+      pr[name] = Math.min(pr[name] ?? Infinity, rank);
+      pageRanks.set(chunk.path, pr);
+      const p = ensure(chunk);
+      if (!p.chunks.includes(chunk)) p.chunks.push(chunk);
+    }
+  }
+
+  const cands: PageCandidate[] = [];
+  for (const [path, ranks] of pageRanks) {
+    const p = pages.get(path)!;
+    p.ranks = ranks;
+    let score = 0;
+    const chans: string[] = [];
+    for (const [name, rank] of Object.entries(ranks) as [ChannelName, number][]) {
+      score += weights[name] / (RRF_K + rank);
+      chans.push(name);
+    }
+    const rep = p.chunks
+      .map((c) => ({ c, s: chunkIndependentScore(c, analysis) }))
+      .sort((a, b) => b.s - a.s)[0].c;
+    p.rep = rep;
+    p.channels = chans;
+
+    const dates = dateList(rep);
+    const pd = primaryDate(rep);
+    if (analysis.temporal.explicit) {
+      const inRange = pd && dateOverlap([pd], analysis.temporal.since, analysis.temporal.until);
+      const anyRange = dateOverlap(dates, analysis.temporal.since, analysis.temporal.until);
+      if (inRange) score *= 1.18;
+      else if (anyRange) score *= 0.72; // mentioned date, not necessarily the record date
+      else if (dates.length) score *= analysis.type === "count" || analysis.type === "temporal" ? 0.16 : 0.34;
+    }
+    if (analysis.temporal.preferRecent && pd) {
+      const ageDays = (now.getTime() - Date.parse(pd)) / 86400_000;
+      if (Number.isFinite(ageDays)) score *= 1 + Math.max(0, 0.28 - ageDays / 240);
+    }
+    const tl = `${rep.path} ${rep.heading_path}`.toLowerCase();
+    if (analysis.rareTerms.some((t) => tl.includes(t))) score *= 1.18;
+    p.fused = score;
+    p.heuristic = chunkIndependentScore(rep, analysis);
+    cands.push(p);
+  }
+
+  const fusedOrder = [...cands].sort((a, b) => b.fused - a.fused);
+  const heuristicOrder = [...cands].sort((a, b) => b.heuristic - a.heuristic);
+  const fr = new Map(fusedOrder.map((p, i) => [p.path, i + 1]));
+  const hr = new Map(heuristicOrder.map((p, i) => [p.path, i + 1]));
+  for (const p of cands) {
+    // Rank fusion again: heuristic evidence quality can promote a page, but
+    // cannot erase strong multi-channel agreement (and vice versa).
+    p.final = 0.58 / (RRF_K + fr.get(p.path)!) + 0.42 / (RRF_K + hr.get(p.path)!);
+  }
+  return cands.sort((a, b) => b.final - a.final);
+}
+
+function snippetSignature(text: string): Set<string> {
+  return new Set(text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 2));
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let n = 0;
+  for (const x of a) if (b.has(x)) n++;
+  return n / (a.size + b.size - n);
+}
+
+function rareCoverageSet(text: string, rareTerms: string[]): Set<string> {
+  const lower = text.toLowerCase();
+  return new Set(rareTerms.filter((t) => lower.includes(t)));
 }
 
 function packHits(
   db: EngramDB,
   query: string,
-  channels: {
-    bm25: Map<number, number>;
-    vec: Map<number, number>;
-    graph: Map<number, number>;
-  },
-  temporal: Temporal,
+  channels: Channels,
+  analysis: QueryAnalysis,
   opts: RecallOptions
 ): Hit[] {
-  const vec = channels.vec;
-  const budget = opts.budgetTokens ?? 2048;
-  const snipTok = opts.snippetTokens ?? 180;
-  const ids = new Set<number>([...channels.bm25.keys(), ...vec.keys(), ...channels.graph.keys()]);
+  const ids = new Set<number>();
+  for (const ranks of Object.values(channels)) for (const id of ranks.keys()) ids.add(id);
   if (!ids.size) return [];
-  const terms = queryTerms(query);
   const rows = db.db
     .prepare(`SELECT * FROM chunks WHERE id IN (${[...ids].map(() => "?").join(",")})`)
     .all(...ids) as ChunkRow[];
-  const scored = rows.map((chunk) => {
-    let s = 0;
-    const chans: string[] = [];
-    const b = channels.bm25.get(chunk.id);
-    if (b !== undefined) {
-      s += 1 / (RRF_K + b);
-      chans.push("bm25");
-    }
-    const v = vec.get(chunk.id);
-    if (v !== undefined) {
-      s += 1 / (RRF_K + v);
-      chans.push("vec");
-    }
-    const g = channels.graph.get(chunk.id);
-    if (g !== undefined) {
-      s += 0.8 / (RRF_K + g);
-      chans.push("graph");
-    }
-    const dates = dateList(chunk);
-    // temporal: hard-filter when explicit range, soft-boost otherwise
-    if ((temporal.since || temporal.until) && dates.length && !dateOverlap(dates, temporal.since, temporal.until)) {
-      s *= 0.35;
-    }
-    if (temporal.preferRecent && dates.length) {
-      const newest = dates.sort().reverse()[0];
-      const ageDays = (Date.now() - Date.parse(newest)) / 86400_000;
-      s *= 1 + Math.max(0, 0.2 - ageDays / 365);
-    }
-    // title/tag boosts
-    const tl = chunk.path.toLowerCase() + " " + chunk.heading_path.toLowerCase();
-    if (terms.some((t) => tl.includes(t))) s *= 1.35;
-    return { chunk, score: s, chans, dates };
-  });
-  scored.sort((a, b) => b.score - a.score);
-  // diversity: max 2 chunks per file until budget allows
+  const pages = fusePages(rows, channels, analysis, opts.now ?? new Date());
+  const budget = opts.budgetTokens ?? 2048;
+  const snipTok = opts.snippetTokens ?? 260;
+  const maxHits = opts.maxHits ?? 12;
   const hits: Hit[] = [];
   const perFile = new Map<string, number>();
+  const seenSnippets: Set<string>[] = [];
   let used = 0;
-  for (const { chunk, score, chans, dates } of scored) {
-    const n = perFile.get(chunk.path) ?? 0;
-    if (n >= 2 && hits.length >= 6) continue;
-    const snippet = bestWindow(chunk.text, terms, snipTok);
+  const minUniquePages = Math.min(8, pages.length);
+
+  const emit = (p: PageCandidate, chunk: ChunkRow): boolean => {
+    if (hits.length >= maxHits) return false;
+    const snippet = bestWindow(chunk.text, analysis.rareTerms.length ? analysis.rareTerms : analysis.terms, snipTok);
+    const sig = snippetSignature(snippet);
+    if (seenSnippets.some((s) => jaccard(s, sig) > 0.86)) return false;
     const t = countTokens(snippet) + 24; // +citation overhead
-    if (used + t > budget && hits.length > 0) break;
+    if (used + t > budget && hits.length > 0) return false;
     used += t;
-    perFile.set(chunk.path, n + 1);
+    seenSnippets.push(sig);
+    perFile.set(chunk.path, (perFile.get(chunk.path) ?? 0) + 1);
     hits.push({
       chunkId: chunk.id,
       path: chunk.path,
@@ -380,14 +502,88 @@ function packHits(
       startLine: chunk.start_line,
       endLine: chunk.end_line,
       snippet,
-      score,
-      channels: chans,
-      dates,
+      score: p.final,
+      channels: p.channels,
+      dates: dateList(chunk),
       tokens: t,
+      confidence: p.heuristic > 0.48 ? "strong" : p.heuristic > 0.24 ? "moderate" : "weak",
     });
-    if (used >= budget) break;
+    return true;
+  };
+
+  // Page-first pass with marginal-relevance coverage. Evidence for one facet
+  // of a compound question is not enough: after choosing a page, prefer the
+  // next page that introduces discriminative query terms not yet covered. This
+  // is deliberately deterministic and local — no query-time LLM required.
+  const maxFinal = Math.max(...pages.map((p) => p.final), 1e-9);
+  const useMmr = process.env.ENGRAM_RETRIEVAL_MMR !== "0";
+  if (useMmr) {
+    const covered = new Set<string>();
+    const pool = [...pages];
+    const denom = Math.max(1, analysis.rareTerms.length);
+    while (pool.length && used < budget && hits.length < maxHits) {
+      let bestI = 0;
+      let bestScore = -Infinity;
+      for (let i = 0; i < pool.length; i++) {
+        const cov = rareCoverageSet(pool[i].rep.text, analysis.rareTerms);
+        const novel = [...cov].filter((t) => !covered.has(t)).length / denom;
+        const base = pool[i].final / maxFinal;
+        const score = base * 0.78 + novel * 0.34;
+        if (score > bestScore) { bestScore = score; bestI = i; }
+      }
+      const [p] = pool.splice(bestI, 1);
+      for (const t of rareCoverageSet(p.rep.text, analysis.rareTerms)) covered.add(t);
+      emit(p, p.rep);
+    }
+  } else {
+    for (const p of pages) {
+      if (used >= budget || hits.length >= maxHits) break;
+      emit(p, p.rep);
+    }
+  }
+
+  // Only after every strong distinct page had a chance may a second chunk from
+  // the same page enter. This preserves section-level detail without starving
+  // coverage.
+  if (used < budget && hits.length >= Math.min(4, minUniquePages)) {
+    for (const p of pages) {
+      if (used >= budget) break;
+      const extras = p.chunks
+        .filter((c) => c.id !== p.rep.id)
+        .sort((a, b) => chunkIndependentScore(b, analysis) - chunkIndependentScore(a, analysis));
+      for (const c of extras.slice(0, 1)) {
+        if ((perFile.get(c.path) ?? 0) >= 2) continue;
+        if (!emit(p, c)) break;
+      }
+    }
   }
   return hits;
+}
+
+export async function fusedQuery(
+  db: EngramDB,
+  query: string,
+  opts: RecallOptions = {}
+): Promise<FusedResult> {
+  const k = opts.k ?? 48;
+  const now = opts.now ?? new Date();
+  const analysis = analyzeQuery(query, now);
+  if (opts.since || opts.until) {
+    if (opts.since) analysis.temporal.since = opts.since;
+    if (opts.until) analysis.temporal.until = opts.until;
+    analysis.temporal.explicit = true;
+  }
+  const vec = opts.embed === false ? new Map<number, number>() : await vecCandidates(db, query, k);
+  const channels: Channels = {
+    bm25: bm25Candidates(db, query, k, "OR"),
+    strict: bm25Candidates(db, query, Math.floor(k / 2), "AND"),
+    vec,
+    graph: graphCandidates(db, query, k, analysis),
+    temporal: temporalCandidates(db, analysis.temporal, k),
+    title: titleCandidates(db, analysis, Math.floor(k / 2)),
+    facts: factCandidates(db, analysis, k),
+  };
+  return { hits: packHits(db, query, channels, analysis, opts), temporal: analysis.temporal };
 }
 
 /** recall(): agent-facing context block with citations, packed under budget. */

@@ -70,6 +70,25 @@ Failure attribution on the first 8 v1 rows: ≥2 failures had the gold in
 context yet the 3b answer model said "I don't have any information" —
 answer-model weakness, not retrieval. Reported honestly.
 
+
+## Retrieval-only LongMemEval-S probe (25-question stride-20 diagnostic)
+
+This probe measures gold-session retrieval only — no answer model, no judge —
+using opaque positional session IDs (`s000`…) so benchmark IDs cannot leak the
+answer location. Abstention rows are excluded because they have no evidence
+sessions. Retrieval budget in the harness is intentionally generous; output is
+capped at 12 snippets and the table uses top-5 unique sessions.
+
+| iteration | recall@all | recall@any | fractional recall | NDCG | p50 latency |
+|---|---:|---:|---:|---:|---:|
+| pre-query-analysis baseline | 73.9% | 95.7% | 86.2% | 79.7% | 87ms |
+| query-aware hybrid + MMR + facts | **87.0%** | **100%** | **93.8%** | **89.3%** | 190ms |
+
+This is a diagnostic subset, not a publishable LongMemEval score. It is useful
+for ranking iteration because every gold evidence session appeared somewhere in
+top-5 in the current run; remaining errors are coverage/order failures on
+multi-session and temporal aggregation questions.
+
 ## Scale & performance (synthetic vaults, lexical index, this machine)
 
 MacBook-class arm64, Node 24. No embeddings in these numbers (embedding is an

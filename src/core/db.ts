@@ -3,7 +3,7 @@ import * as sqliteVec from "sqlite-vec";
 import { mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export interface FileRow {
   path: string;
@@ -101,9 +101,34 @@ export class EngramDB {
       CREATE TABLE IF NOT EXISTS facts(
         chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
         text TEXT NOT NULL,
-        date TEXT NOT NULL
+        date TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT '',
+        predicate TEXT NOT NULL DEFAULT '',
+        object TEXT NOT NULL DEFAULT '',
+        valid_from TEXT,
+        valid_to TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        confidence REAL NOT NULL DEFAULT 0.6,
+        importance REAL NOT NULL DEFAULT 0.5,
+        source TEXT NOT NULL DEFAULT 'note',
+        supersedes INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_facts_date ON facts(date);
+      CREATE INDEX IF NOT EXISTS idx_facts_key ON facts(subject,predicate,status);
+      CREATE TABLE IF NOT EXISTS observations(
+        id INTEGER PRIMARY KEY,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        confidence REAL NOT NULL DEFAULT 0.6,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        valid_from TEXT,
+        valid_to TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE(subject,predicate)
+      );
+      CREATE INDEX IF NOT EXISTS idx_observations_key ON observations(subject,predicate,status);
       CREATE TABLE IF NOT EXISTS summaries(
         scope TEXT NOT NULL,
         path TEXT NOT NULL,
@@ -111,9 +136,28 @@ export class EngramDB {
         PRIMARY KEY(scope, path)
       );
     `);
+    this.migrateV2();
     this.db
-      .prepare("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version',?)")
+      .prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)")
       .run(String(SCHEMA_VERSION));
+  }
+
+  private migrateV2() {
+    const cols = (this.db.prepare("PRAGMA table_info(facts)").all() as { name: string }[]).map((c) => c.name);
+    const add = (name: string, ddl: string) => {
+      if (!cols.includes(name)) this.db.exec(`ALTER TABLE facts ADD COLUMN ${ddl}`);
+    };
+    add("subject", "subject TEXT NOT NULL DEFAULT ''");
+    add("predicate", "predicate TEXT NOT NULL DEFAULT ''");
+    add("object", "object TEXT NOT NULL DEFAULT ''");
+    add("valid_from", "valid_from TEXT");
+    add("valid_to", "valid_to TEXT");
+    add("status", "status TEXT NOT NULL DEFAULT 'active'");
+    add("confidence", "confidence REAL NOT NULL DEFAULT 0.6");
+    add("importance", "importance REAL NOT NULL DEFAULT 0.5");
+    add("source", "source TEXT NOT NULL DEFAULT 'note'");
+    add("supersedes", "supersedes INTEGER");
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_facts_key ON facts(subject,predicate,status)`);
   }
 
   clearFileData(path: string) {

@@ -32,6 +32,18 @@ function normalize(v: number[] | Float32Array): Float32Array {
   return f;
 }
 
+/** Embedding models truncate silently at their context window (nomic: 2048
+ * tokens in default Ollama config). Feeding a 20k-token chunk wastes minutes of
+ * CPU on tokens that are then discarded — and oversized batches time out. We
+ * truncate explicitly instead: head-heavy with a tail slice, so both the chunk
+ * topic and late-appearing facts are represented. ~6000 chars ≈ 1500 tokens. */
+export function truncateForEmbedding(text: string, maxChars = 6000): string {
+  if (text.length <= maxChars) return text;
+  const head = Math.floor(maxChars * 0.7);
+  const tail = maxChars - head;
+  return text.slice(0, head) + "\n[...]\n" + text.slice(-tail);
+}
+
 async function ollamaUp(): Promise<boolean> {
   try {
     const r = await fetch(`${OLLAMA_HOST}/api/version`, { signal: AbortSignal.timeout(1500) });
@@ -97,7 +109,8 @@ async function embedTransformers(texts: string[]): Promise<Float32Array[] | null
       t: string[],
       o: { pooling: string; normalize: boolean }
     ) => Promise<{ dims: number[]; data: Float32Array }>;
-    const out = await pipe(texts, { pooling: "mean", normalize: true });
+    const pooling = process.env.ENGRAM_EMBED_POOLING || (HF_MODEL.toLowerCase().includes("snowflake-arctic") ? "cls" : "mean");
+    const out = await pipe(texts, { pooling, normalize: true });
     const dim = out.dims[out.dims.length - 1];
     const res: Float32Array[] = [];
     for (let i = 0; i < texts.length; i++) {
@@ -124,12 +137,39 @@ async function resolveOrder(): Promise<string[]> {
   return backendOrder;
 }
 
-export async function embed(texts: string[]): Promise<Float32Array[] | null> {
+export type EmbedKind = "document" | "query";
+
+function modelNameForBackend(backend: string): string {
+  return backend === "ollama" ? OLLAMA_MODEL : backend === "openai" ? OAI_MODEL : HF_MODEL;
+}
+
+/** Retrieval models are trained with asymmetric prompts. Using the raw query
+ * for both sides measurably degrades nomic/e5/arctic retrieval, so prefixes are
+ * part of the embedding contract and overridable for custom servers. */
+export function embedPrefix(backend: string, kind: EmbedKind): string {
+  const custom = kind === "query" ? process.env.ENGRAM_EMBED_QUERY_PREFIX : process.env.ENGRAM_EMBED_DOC_PREFIX;
+  if (custom !== undefined) return custom;
+  const model = modelNameForBackend(backend).toLowerCase();
+  if (model.includes("nomic-embed")) return kind === "query" ? "search_query: " : "search_document: ";
+  if (model.includes("snowflake-arctic")) {
+    return kind === "query" ? "Represent this sentence for searching relevant passages: " : "";
+  }
+  if (/(^|[\/-])e5|bge-/.test(model)) return kind === "query" ? "query: " : "passage: ";
+  return "";
+}
+
+export function embeddingSignature(): string {
+  const backend = embedBackend ?? "unknown";
+  return [backend, modelNameForBackend(backend), embedPrefix(backend, "document"), embedPrefix(backend, "query")].join("|");
+}
+
+export async function embed(texts: string[], kind: EmbedKind = "document"): Promise<Float32Array[] | null> {
   for (const b of await resolveOrder()) {
+    const prefixed = texts.map((t) => embedPrefix(b, kind) + truncateForEmbedding(t));
     const r =
-      b === "ollama" ? await embedOllama(texts)
-      : b === "openai" ? await embedOpenAI(texts)
-      : await embedTransformers(texts);
+      b === "ollama" ? await embedOllama(prefixed)
+      : b === "openai" ? await embedOpenAI(prefixed)
+      : await embedTransformers(prefixed);
     if (r && r.length) {
       embeddingsAvailable = true;
       embedBackend = b;
@@ -141,6 +181,6 @@ export async function embed(texts: string[]): Promise<Float32Array[] | null> {
 }
 
 export async function embedQuery(text: string): Promise<Float32Array | null> {
-  const r = await embed([text]);
+  const r = await embed([text], "query");
   return r ? r[0] : null;
 }

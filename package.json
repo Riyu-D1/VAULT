@@ -20,7 +20,7 @@
     "ui:build": "npm --prefix ui run build"
   },
   "dependencies": {
-    "@hono/node-server": "^1.19.7",
+    "@hono/node-server": "^2.1.11",
     "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^13.2.0",
@@ -38,7 +38,7 @@
     "tsup": "^8.5.0",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   },
   "files": [
     "dist",
@@ -46,5 +46,8 @@
     "ui/dist",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "overrides": {
+    "esbuild": "^0.28.2"
+  }
 }
