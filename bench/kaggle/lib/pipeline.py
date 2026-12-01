@@ -112,6 +112,17 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
     competitors.run_competitor(name, adapter, todo, dataset, out_file)
 
 
+def run_retrieval_probe(stride: int = 20, limit: int | None = None, tag: str = "kaggle_probe") -> None:
+    """Fast iteration loop: gold-session retrieval metrics without answer/judge
+    cost. Validates the vector channel end-to-end before expensive QA runs."""
+    ensure_datasets("longmemeval_s_cleaned.json")
+    cmd = ["npx", "tsx", "bench/retrieval.ts", "--dataset", "lme_s",
+           "--stride", str(stride), "--embed", "--tag", tag]
+    if limit:
+        cmd += ["--limit", str(limit)]
+    subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+
+
 def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
             offset: int = 0, budget: int = 3000, answer: str | None = None,
             judge: str | None = None) -> None:
@@ -163,6 +174,7 @@ def run_agent(llm: str | None = None, tag: str | None = None,
 
 def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
             answer: str | None = None) -> None:
+    run_retrieval_probe(limit=subset)
     run_lme(systems=systems, subset=subset, answer=answer)
     run_locomo(systems=systems, subset=subset, answer=answer)
     run_agent(llm=answer)
@@ -171,7 +183,7 @@ def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
 if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser()
-    p.add_argument("--bench", choices=["lme", "locomo", "agent", "all"], default="all")
+    p.add_argument("--bench", choices=["lme", "locomo", "agent", "retrieval", "all"], default="all")
     p.add_argument("--subset", type=int, default=None)
     p.add_argument("--systems", default=",".join(DEFAULT_SYSTEMS))
     p.add_argument("--answer", default=None)
@@ -179,6 +191,8 @@ if __name__ == "__main__":
     a = p.parse_args()
     sys.path.insert(0, str(Path(__file__).parent))
     sysl = [s.strip() for s in a.systems.split(",") if s.strip()]
+    if a.bench in ("retrieval", "all"):
+        run_retrieval_probe(limit=a.subset)
     if a.bench in ("lme", "all"):
         run_lme(systems=sysl, subset=a.subset, stride=a.stride, answer=a.answer)
     if a.bench in ("locomo", "all"):

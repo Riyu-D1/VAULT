@@ -33,7 +33,7 @@ REPO_URL    = os.environ.get("ENGRAM_REPO", "https://github.com/YOUR-USER/engram
 COMMIT      = os.environ.get("ENGRAM_COMMIT", "{commit}")   # pinned commit
 SUBSET      = {subset}            # e.g. 50 → quick run; None → full benchmark
 LLM_MODEL   = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
-EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "BAAI/bge-small-en-v1.5")
+EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "nomic-ai/nomic-embed-text-v1.5")
 USE_MOCK    = False               # True → mock LLM, smoke-test plumbing on CPU
 BUDGET      = 3000                # context budget in tokens for all systems
 """

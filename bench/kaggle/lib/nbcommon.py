@@ -35,7 +35,7 @@ REPO_URL = os.environ.get("ENGRAM_REPO", "https://github.com/ENGRAM-REPO/engram.
 COMMIT = os.environ.get("ENGRAM_COMMIT", "main")
 
 LLM_MODEL = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
-EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "BAAI/bge-small-en-v1.5")
+EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "nomic-ai/nomic-embed-text-v1.5")
 LLM_PORT = int(os.environ.get("BENCH_LLM_PORT", "8000"))
 EMBED_PORT = int(os.environ.get("BENCH_EMBED_PORT", "8001"))
 LLM_BASE_URL = f"http://localhost:{LLM_PORT}/v1"

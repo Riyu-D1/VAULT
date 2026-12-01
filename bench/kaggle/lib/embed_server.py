@@ -3,7 +3,9 @@
 Usage: python embed_server.py <model_name> <port>
 Exposes POST /v1/embeddings {model, input:[str]} → {data:[{embedding:[float]}]}
 so the TS harness (ENGRAM_EMBED_BASE_URL) and competitor adapters share one
-local embedder. CPU-safe (bge-small-en-v1.5 ≈ 130MB, runs anywhere).
+local embedder. Default on Kaggle: nomic-ai/nomic-embed-text-v1.5 (matches
+the production Ollama default; query/document prefixes are applied client-side
+by Engram, so the server must embed raw text — do not add prompts here).
 """
 
 import sys
@@ -21,7 +23,7 @@ def get_model():
     global _model
     if _model is None:
         from sentence_transformers import SentenceTransformer
-        _model = SentenceTransformer(_model_name)
+        _model = SentenceTransformer(_model_name, trust_remote_code=True)
     return _model
 
 
