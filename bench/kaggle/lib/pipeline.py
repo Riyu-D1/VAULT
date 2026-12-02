@@ -32,6 +32,8 @@ from nbcommon import (  # noqa: E402
 TS_SYSTEMS = {"engram", "engram-bm25", "engram-vec", "naive-rag", "naive-fts",
               "fullctx", "oracle", "hindsight"}
 PY_SYSTEMS = {"mem0", "basic-memory", "hindsight-py", "graphiti"}
+PY_PACKAGES = {"mem0": "mem0ai", "basic-memory": "basic-memory",
+               "hindsight-py": "hindsight-api", "graphiti": "graphiti-core"}
 DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
                    "basic-memory", "hindsight-py", "graphiti"]
 
@@ -47,7 +49,12 @@ def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int
     if subset:
         cmd += ["--subset", str(subset)]
     print(f"$ {' '.join(cmd)}")
-    return subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    rc = subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    if rc:
+        (RESULTS_DIR / f"{dataset}_{system}.skipped.txt").write_text(
+            f"{system} SKIPPED on {dataset}: bench/run.ts exited with status {rc}\n"
+        )
+    return rc
 
 
 def _items_lme() -> list[dict]:
@@ -89,6 +96,11 @@ def _items_locomo() -> list[dict]:
 
 def _run_python_system(name: str, dataset: str, items: list[dict],
                        subset: int | None) -> None:
+    pkg = PY_PACKAGES.get(name)
+    if pkg:
+        cmd = [sys.executable, "-m", "pip", "install", "-q", pkg]
+        print(f"$ {' '.join(cmd)}")
+        subprocess.run(cmd, check=False)
     import competitors
     real = {"hindsight-py": "hindsight"}.get(name, name)
     out_file = RESULTS_DIR / f"{dataset}_{name}.jsonl"
@@ -120,7 +132,9 @@ def run_retrieval_probe(stride: int = 20, limit: int | None = None, tag: str = "
            "--stride", str(stride), "--embed", "--tag", tag]
     if limit:
         cmd += ["--limit", str(limit)]
-    subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    rc = subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    if rc:
+        raise RuntimeError(f"retrieval probe exited with status {rc}")
 
 
 def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
@@ -169,7 +183,11 @@ def run_agent(llm: str | None = None, tag: str | None = None,
     if not embed:
         cmd += ["--embed", "false"]
     print(f"$ {' '.join(cmd)}")
-    subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    rc = subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    if rc:
+        (RESULTS_DIR / "agent_tokens.skipped.txt").write_text(
+            f"agent_tokens SKIPPED: bench/agent.ts exited with status {rc}\n"
+        )
 
 
 def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
@@ -177,7 +195,7 @@ def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
     run_retrieval_probe(limit=subset)
     run_lme(systems=systems, subset=subset, answer=answer)
     run_locomo(systems=systems, subset=subset, answer=answer)
-    run_agent(llm=answer)
+    run_agent(llm=answer, tag="kaggle")
 
 
 if __name__ == "__main__":

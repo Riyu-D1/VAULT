@@ -29,7 +29,7 @@ HEADER = """\
 import os, sys, json, pathlib, subprocess
 
 # ───────────── Config — edit me ─────────────
-REPO_URL    = os.environ.get("ENGRAM_REPO", "https://github.com/YOUR-USER/engram.git")
+REPO_URL    = os.environ.get("ENGRAM_REPO", "https://github.com/Riyu-D1/VAULT.git")
 COMMIT      = os.environ.get("ENGRAM_COMMIT", "{commit}")   # pinned commit
 SUBSET      = {subset}            # e.g. 50 → quick run; None → full benchmark
 LLM_MODEL   = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -57,9 +57,11 @@ if os.environ.get("OPENAI_API_KEY"):
 
 REPO = os.environ.get("ENGRAM_REPO", REPO_URL)
 COMMIT = os.environ.get("ENGRAM_COMMIT", COMMIT)
-WORKDIR = pathlib.Path("/kaggle/working") if pathlib.Path("/kaggle/working").exists() else pathlib.Path("kaggle_work")
+ON_KAGGLE = pathlib.Path("/kaggle/working").exists()
+WORKDIR = pathlib.Path("/kaggle/working") if ON_KAGGLE else pathlib.Path("kaggle_work")
 WORKDIR.mkdir(exist_ok=True)
-REPO_DIR = WORKDIR / "engram"
+REPO_DIR = pathlib.Path("/tmp/engram") if ON_KAGGLE else WORKDIR / "engram"
+os.environ["ENGRAM_REPO_DIR"] = str(REPO_DIR)
 
 def _sh(c, check=True):
     print("$", c, flush=True)
@@ -82,7 +84,7 @@ from nbcommon import install_node, gpu_info, bench_env_check
 bench_env_check()
 install_node()
 _sh(f"cd {REPO_DIR} && npm ci")
-# python deps: embed server + competitor adapters (each optional)
+# python deps: embed server + LLM
 _sh(f"{sys.executable} -m pip install -q sentence-transformers fastapi uvicorn tiktoken")
 try:
     import vllm  # noqa
@@ -91,8 +93,6 @@ except ImportError:
         _sh(f"{sys.executable} -m pip install -q vllm", check=False)  # ~2GB
     else:
         _sh(f"{sys.executable} -m pip install -q 'llama-cpp-python[server]' --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu", check=False)
-for pkg in ("mem0ai", "basic-memory", "graphiti-core", "hindsight-api"):
-    _sh(f"{sys.executable} -m pip install -q {pkg}", check=False)
 """
 
 SERVERS = """\
@@ -170,9 +170,10 @@ def write(name, title, run_cell, desc, subset_default="None"):
         code(FINISH),
     ])
     (d / f"{name}.ipynb").write_text(json.dumps(nbj, indent=1))
+    slug_name = name.replace("_", "-")
     (d / "kernel-metadata.json").write_text(json.dumps({
-        "id": f"YOUR-USERNAME/engram-{name}",
-        "title": f"engram-{name}",
+        "id": f"YOUR-USERNAME/engram-{slug_name}",
+        "title": f"engram-{slug_name}",
         "code_file": f"{name}.ipynb",
         "language": "python",
         "kernel_type": "notebook",
@@ -180,6 +181,7 @@ def write(name, title, run_cell, desc, subset_default="None"):
         "enable_gpu": True,
         "enable_tpu": False,
         "enable_internet": True,
+        "machine_shape": "NvidiaTeslaT4",
         "dataset_sources": [],
         "competition_sources": [],
         "kernel_sources": [],

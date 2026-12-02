@@ -1,6 +1,6 @@
 {
-  "id": "YOUR-USERNAME/engram-agent_tokens",
-  "title": "engram-agent_tokens",
+  "id": "YOUR-USERNAME/engram-agent-tokens",
+  "title": "engram-agent-tokens",
   "code_file": "agent_tokens.ipynb",
   "language": "python",
   "kernel_type": "notebook",
@@ -8,6 +8,7 @@
   "enable_gpu": true,
   "enable_tpu": false,
   "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [],
   "competition_sources": [],
   "kernel_sources": []

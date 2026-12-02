@@ -42,7 +42,7 @@ PUBLISHED = [
 
 def load_runs(dirs):
     """rows[(run)][qid] = rec; meta[run] = meta dict; skipped = {name: reason}"""
-    rows, meta, skipped, agents = defaultdict(dict), {}, {}, []
+    rows, meta, skipped, agents, retrieval = defaultdict(dict), {}, {}, [], {}
     for d in dirs:
         d = Path(d)
         for f in sorted(d.glob("*.jsonl")):
@@ -54,6 +54,8 @@ def load_runs(dirs):
                 except json.JSONDecodeError:
                     continue
                 if r.get("error"):  # infra-error rows don't count as failures
+                    continue
+                if "recallAll" in r or "goldRanks" in r:
                     continue
                 rows[f.stem][r["qid"]] = r
         for f in d.glob("*.meta.json"):
@@ -68,7 +70,12 @@ def load_runs(dirs):
                 agents.append(json.loads(f.read_text()))
             except json.JSONDecodeError:
                 pass
-    return rows, meta, skipped, agents
+        for f in d.glob("*.summary.json"):
+            try:
+                retrieval[f.name[:-len(".summary.json")]] = json.loads(f.read_text())
+            except json.JSONDecodeError:
+                pass
+    return rows, meta, skipped, agents, retrieval
 
 
 def summarize(rows):
@@ -188,6 +195,18 @@ def md_agents(agents):
     return "\n".join(rows)
 
 
+def md_retrieval(retrieval):
+    rows = ["| run | k | scored | recall all@k | recall any@k | recall frac | nDCG | p50 ms |",
+            "|---|---|---|---|---|---|---|---|"]
+    for run, r in sorted(retrieval.items()):
+        o = r.get("overall", {})
+        rows.append(f"| {run} | {r.get('k','')} | {r.get('scored_rows','')} "
+                    f"| {o.get('recall_all',0):.1%} | {o.get('recall_any',0):.1%} "
+                    f"| {o.get('recall_frac',0):.1%} | {o.get('ndcg',0):.3f} "
+                    f"| {o.get('ms_p50',0):.0f} |")
+    return "\n".join(rows)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dirs", nargs="*", default=[str(BENCH / "out")],
@@ -195,7 +214,7 @@ def main():
     ap.add_argument("--out", default=str(BENCH / "RESULTS.md"))
     a = ap.parse_args()
 
-    rows, meta, skipped, agents = load_runs([Path(d) for d in a.dirs])
+    rows, meta, skipped, agents, retrieval = load_runs([Path(d) for d in a.dirs])
     # split by dataset prefix so lme/loco tables stay separate
     by_ds = defaultdict(dict)
     for run, recs in rows.items():
@@ -217,6 +236,8 @@ def main():
         doc += [f"## {ds}", "", md_table(stats), "", "### per-category", "",
                 md_types(stats), ""]
         charts(stats, BENCH / "charts" / ds)
+    if retrieval:
+        doc += ["## retrieval probe", "", md_retrieval(retrieval), ""]
     if agents:
         doc += ["## agent token efficiency", "", md_agents(agents), ""]
     if meta:

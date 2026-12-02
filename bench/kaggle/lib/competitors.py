@@ -159,9 +159,9 @@ class Mem0Adapter:
                 "api_key": "unused", "temperature": 0}},
             "embedder": {"provider": "openai", "config": {
                 "model": EMBED_MODEL, "openai_base_url": EMBED_BASE_URL,
-                "api_key": "unused", "embedding_dims": 384}},
+                "api_key": "unused", "embedding_dims": 768}},
             "vector_store": {"provider": "qdrant", "config": {
-                "collection_name": "bench", "embedding_model_dims": 384,
+                "collection_name": "bench", "embedding_model_dims": 768,
                 "path": ":memory:", "on_disk": False}},
         })
         self._uid = "bench"
