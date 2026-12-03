@@ -46,6 +46,9 @@ def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int
     cmd = ["npx", "tsx", "bench/run.ts", "--dataset", dataset, "--system", system,
            "--budget", str(budget), "--answer", answer, "--judge", judge,
            "--stride", str(stride), "--offset", str(offset), "--tag", run]
+    concurrency = os.environ.get("BENCH_CONCURRENCY", "4")
+    if concurrency != "1":
+        cmd += ["--concurrency", concurrency]
     if subset:
         cmd += ["--subset", str(subset)]
     print(f"$ {' '.join(cmd)}")
