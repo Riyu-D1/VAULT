@@ -52,6 +52,18 @@ def _patch_nomic_transformers5(model):
         if type(module).__name__ == "NomicBertModel" and not hasattr(module, "get_extended_attention_mask"):
             module.get_extended_attention_mask = types.MethodType(get_extended_attention_mask, module)
             print("patched nomic-bert transformers-v5 attention-mask shim", flush=True)
+        # transformers v5 meta-device initialization does not materialize this
+        # non-persistent rotary/attention buffer reliably. Restore the scalar
+        # used by the eager fallback path (the preferred SDPA path ignores it).
+        if hasattr(module, "head_dim") and hasattr(module, "norm_factor"):
+            try:
+                device = next(module.parameters()).device
+                dtype = torch.get_default_dtype()
+                module.norm_factor = torch.sqrt(
+                    torch.tensor(module.head_dim, dtype=torch.float32, device=device)
+                ).to(dtype)
+            except Exception:
+                pass
 
 
 def get_model():
