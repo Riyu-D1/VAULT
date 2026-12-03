@@ -60,6 +60,18 @@ COMMIT = os.environ.get("ENGRAM_COMMIT", COMMIT)
 ON_KAGGLE = pathlib.Path("/kaggle/working").exists()
 WORKDIR = pathlib.Path("/kaggle/working") if ON_KAGGLE else pathlib.Path("kaggle_work")
 WORKDIR.mkdir(exist_ok=True)
+
+# Kaggle versions are fresh containers. When the previous version's output is
+# attached through kernel_sources (self-chaining), restore its incremental
+# results before benchmarking so completed questions are skipped.
+if ON_KAGGLE:
+    import shutil
+    _inroot = pathlib.Path("/kaggle/input")
+    for _prior in sorted(_inroot.glob("*/results")) if _inroot.exists() else []:
+        shutil.copytree(_prior, WORKDIR / "results", dirs_exist_ok=True)
+        print("restored prior results from", _prior)
+        break
+
 REPO_DIR = pathlib.Path("/tmp/engram") if ON_KAGGLE else WORKDIR / "engram"
 os.environ["ENGRAM_REPO_DIR"] = str(REPO_DIR)
 
