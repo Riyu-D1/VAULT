@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-COMMIT = "379689cb8c5a2681e40e84e2a5963f2d411fac47"  # update when regenerating
+COMMIT = "ebbaaff4b51a83bd61d55a81b17eca3f306534d8"  # update when regenerating
 
 
 def md(src):
