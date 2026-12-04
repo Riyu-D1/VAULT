@@ -199,11 +199,13 @@ async function runLmeExternal(item: LmeItem, now: Date, isAbs: boolean) {
   if (args.system === "fullctx") {
     const t0 = Date.now();
     const text = lmeContextText(item, args.dataset === "lme_oracle" ? "oracle" : "full");
-    ctx = { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+    const trimmed = trimToBudget(text, 24000);
+    ctx = { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
   } else if (args.system === "oracle") {
     const t0 = Date.now();
     const text = lmeContextText(item, "oracle");
-    ctx = { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+    const trimmed = trimToBudget(text, 24000);
+    ctx = { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
   } else {
     // hindsight REST
     ctx = await hindsightCtx(item, budget);
@@ -337,7 +339,8 @@ function fullLocomoCtx(conv: LocomoConv): CtxResult {
   const text = locomoSessions(conv.conversation)
     .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
     .join("\n\n");
-  return { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+  const trimmed = trimToBudget(text, 24000);
+  return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
 }
 
 function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxResult {
@@ -352,7 +355,8 @@ function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxRes
     parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"));
   }
   const text = parts.join("\n\n");
-  return { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0, nItems: found };
+  const trimmed = trimToBudget(text, 24000);
+  return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0, nItems: found };
 }
 
 async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][number], ctx: CtxResult) {
@@ -402,7 +406,7 @@ async function main() {
     budget_tokens: budget, answer_model: args.answer, judge_model: args.judge,
     seed: 0, temperature: 0,
     stride, offset, subset: args.subset ? +args.subset : null,
-    commit, node: process.version,
+    concurrency, commit, node: process.version,
     gpu: process.env.BENCH_GPU || "",
     llm_backend: process.env.BENCH_MOCK_LLM === "1" ? "mock"
       : process.env.BENCH_LLM_BASE_URL ? `openai:${process.env.BENCH_LLM_BASE_URL}`

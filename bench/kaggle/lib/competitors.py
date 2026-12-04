@@ -301,28 +301,33 @@ class BasicMemoryAdapter:
     def __init__(self):
         import basic_memory  # noqa: F401
         self._home = Path(tempfile.mkdtemp(prefix="bm-home-"))
-        self._env = {**os.environ, "BASIC_MEMORY_HOME": str(self._home)}
+        self._env = dict(os.environ)
         self._dir = self._home
+        self.reset("initial")
 
     def reset(self, qid):
         self._dir = Path(tempfile.mkdtemp(prefix=f"bm-{qid}-"))
+        self._env = {
+            **os.environ,
+            "HOME": str(self._dir),
+            "BASIC_MEMORY_HOME": str(self._dir / "basic-memory"),
+            "BASIC_MEMORY_CONFIG_DIR": str(self._dir / ".basic-memory"),
+        }
 
     def ingest(self, it):
         # one markdown note per session; current basic-memory versions index on write
-        env = {**self._env, "HOME": str(self._dir)}
         for i, sess in enumerate(it.get("sessions", [])):
             body = "\n\n".join(f"**{t['role']}**: {t['content']}" for t in sess)
             r = subprocess.run(
                 ["bm", "tool", "write", "--title", f"session_{i}", "--directory", "sessions"],
-                env=env, input=body, capture_output=True, text=True, timeout=120)
+                env=self._env, input=body, capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
                 raise RuntimeError(f"bm write failed: {r.stderr[:200]}")
 
     def context(self, question, budget):
-        env = {**self._env, "HOME": str(self._dir)}
         r = subprocess.run(
             ["bm", "tool", "search", question, "--page-size", "20", "--json"],
-            env=env, capture_output=True, text=True, timeout=120)
+            env=self._env, capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             raise RuntimeError(f"bm search failed: {r.stderr[:200]}")
         data = json.loads(r.stdout or "{}")
@@ -405,14 +410,14 @@ class GraphitiAdapter:
         import asyncio
         for i, sess in enumerate(it.get("sessions", [])):
             body = "\n".join(f"{t['role']}: {t['content']}" for t in sess)
-            asyncio.get_event_loop().run_until_complete(
+            asyncio.run(
                 self._g.add_episode(f"{self._gid}_s{i}", body, source=__import__(
                     "graphiti_core.nodes", fromlist=["EpisodeType"]).EpisodeType.message,
                     source_description="chat session"))
 
     def context(self, question, budget):
         import asyncio
-        edges = asyncio.get_event_loop().run_until_complete(self._g.search(question, num_results=20))
+        edges = asyncio.run(self._g.search(question, num_results=20))
         ctx, n = [], 0
         for e in edges:
             t = getattr(e, "fact", str(e))

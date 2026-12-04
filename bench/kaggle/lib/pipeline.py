@@ -102,7 +102,7 @@ def _items_locomo() -> list[dict]:
             if ans is None:
                 continue
             items.append({
-                "qid": f"{sid}_q{i}", "type": f"locomo_cat{cat}",
+                "qid": f"{sid}#{i}", "type": f"cat{cat}",
                 "question": qa["question"], "answer": str(ans),
                 "sessions": sessions, "group": sid,
             })
@@ -130,15 +130,16 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
     done = done_qids(out_file)
     todo = [it for it in todo if it["qid"] not in done]
     print(f"[{name}] {len(todo)} questions")
+    workers = int(os.environ.get("BENCH_PY_CONCURRENCY", "4" if name == "mem0" else "1"))
     meta = {
         "run": f"{dataset}_{name}", "dataset": dataset, "system": name,
         "answer_model": LLM_MODEL, "judge_model": LLM_MODEL, "seed": 0,
         "commit": COMMIT, "gpu": os.environ.get("BENCH_GPU", ""),
         "llm_backend": f"openai:{LLM_BASE_URL}", "subset": subset,
+        "concurrency": workers,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     (RESULTS_DIR / f"{dataset}_{name}.meta.json").write_text(json.dumps(meta, indent=2))
-    workers = int(os.environ.get("BENCH_PY_CONCURRENCY", "4" if name == "mem0" else "1"))
     competitors.run_competitor(
         name, adapter, todo, dataset, out_file,
         adapter_factory=competitors.ADAPTERS[real], workers=workers,
