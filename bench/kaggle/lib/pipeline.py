@@ -38,6 +38,18 @@ DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
                    "basic-memory", "hindsight-py", "graphiti"]
 
 
+def deadline_exceeded() -> bool:
+    deadline = float(os.environ.get("BENCH_DEADLINE_EPOCH", "0") or 0)
+    return bool(deadline and time.time() >= deadline)
+
+
+def deadline_note() -> bool:
+    if deadline_exceeded():
+        print("benchmark deadline reached; incomplete questions remain for the next resumed kernel")
+        return True
+    return False
+
+
 def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int,
          budget: int, answer: str, judge: str, tag: str | None) -> int:
     run = tag or f"{dataset}_{system}"
@@ -113,6 +125,8 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
         competitors.record_skipped(name, dataset, f"{type(e).__name__}: {e}")
         return
     todo = items[:subset] if subset else items
+    if out_file.exists():
+        strip_error_rows(out_file)
     done = done_qids(out_file)
     todo = [it for it in todo if it["qid"] not in done]
     print(f"[{name}] {len(todo)} questions")
@@ -124,12 +138,18 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     (RESULTS_DIR / f"{dataset}_{name}.meta.json").write_text(json.dumps(meta, indent=2))
-    competitors.run_competitor(name, adapter, todo, dataset, out_file)
+    workers = int(os.environ.get("BENCH_PY_CONCURRENCY", "4" if name == "mem0" else "1"))
+    competitors.run_competitor(
+        name, adapter, todo, dataset, out_file,
+        adapter_factory=competitors.ADAPTERS[real], workers=workers,
+    )
 
 
 def run_retrieval_probe(stride: int = 20, limit: int | None = None, tag: str = "kaggle_probe") -> None:
     """Fast iteration loop: gold-session retrieval metrics without answer/judge
     cost. Validates the vector channel end-to-end before expensive QA runs."""
+    if deadline_note():
+        return
     ensure_datasets("longmemeval_s_cleaned.json")
     cmd = ["npx", "tsx", "bench/retrieval.ts", "--dataset", "lme_s",
            "--stride", str(stride), "--embed", "--tag", tag]
@@ -148,6 +168,8 @@ def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
     ensure_datasets("longmemeval_s_cleaned.json")
     items = _items_lme()
     for s in systems:
+        if deadline_note():
+            break
         print(f"\n=== {s} (lme_s) ===")
         if s in TS_SYSTEMS:
             _tsx(s, "lme_s", subset, stride, offset, budget, answer, judge, None)
@@ -166,6 +188,8 @@ def run_locomo(systems=DEFAULT_SYSTEMS, subset: int | None = None,
     ensure_datasets("locomo10.json")
     items = _items_locomo()
     for s in systems:
+        if deadline_note():
+            break
         print(f"\n=== {s} (locomo) ===")
         if s in TS_SYSTEMS:
             _tsx(s, "locomo", subset, 1, 0, budget, answer, judge, None)
@@ -178,6 +202,8 @@ def run_locomo(systems=DEFAULT_SYSTEMS, subset: int | None = None,
 
 def run_agent(llm: str | None = None, tag: str | None = None,
               embed: bool = True) -> None:
+    if deadline_note():
+        return
     cmd = ["npx", "tsx", "bench/agent.ts"]
     if llm:
         cmd += ["--llm", llm]

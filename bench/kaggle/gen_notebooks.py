@@ -36,6 +36,12 @@ LLM_MODEL   = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "nomic-ai/nomic-embed-text-v1.5")
 USE_MOCK    = False               # True → mock LLM, smoke-test plumbing on CPU
 BUDGET      = 3000                # context budget in tokens for all systems
+TIME_BUDGET_HOURS = float(os.environ.get("BENCH_TIME_BUDGET_HOURS", "0"))  # 0 → no graceful stop
+
+if TIME_BUDGET_HOURS:
+    import time
+    os.environ["BENCH_DEADLINE_EPOCH"] = str(time.time() + TIME_BUDGET_HOURS * 3600)
+    print("benchmark deadline:", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(os.environ["BENCH_DEADLINE_EPOCH"]))))
 """
 
 SECRETS_AND_CLONE = """\

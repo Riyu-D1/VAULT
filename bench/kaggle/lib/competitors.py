@@ -16,6 +16,7 @@ import json
 import re
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from nbcommon import (
@@ -106,40 +107,65 @@ def answer(dataset: str, ctx: str, q: str, date: str = "") -> tuple[str, int]:
 # ---------------- generic run loop ----------------
 
 def run_competitor(name: str, adapter, items: list[dict], dataset: str,
-                   out_file: Path, resume: bool = True) -> None:
+                   out_file: Path, resume: bool = True,
+                   adapter_factory=None, workers: int = 1) -> None:
     done = done_qids(out_file) if resume else set()
+    def deadline_hit() -> bool:
+        deadline = float(os.environ.get("BENCH_DEADLINE_EPOCH", "0") or 0)
+        return bool(deadline and time.time() >= deadline)
+
+    def process(it):
+        qid = it["qid"]
+        t0 = time.time()
+        rec = {"qid": qid, "type": it["type"], "system": name, "dataset": dataset}
+        try:
+            ad = adapter_factory() if adapter_factory is not None else adapter
+            ad.reset(qid)
+            ad.ingest(it)
+            t1 = time.time()
+            ctx, n_items = ad.context(it["question"], 3000)
+            ret_ms = int((time.time() - t1) * 1000)
+            if dataset == "locomo":
+                hyp, ptok = answer(dataset, ctx, it["question"])
+            else:
+                hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
+            ok = judge(it["question"], str(it["answer"]), hyp)
+            rec.update({
+                "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),
+                "hypothesis": hyp[:1000], "answer": str(it["answer"]),
+                "ctxTokens": tok(ctx), "promptTokens": ptok,
+                "retrievalMs": ret_ms, "answerMs": int((time.time() - t0) * 1000) - ret_ms,
+                "nItems": n_items,
+            })
+        except Exception as e:  # infra error — record, resume can retry
+            rec["error"] = f"{type(e).__name__}: {e}"[:300]
+            rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
+                       promptTokens=0, retrievalMs=0, answerMs=int((time.time() - t0) * 1000))
+        return rec
+
+    def write_rec(f, rec):
+        f.write(json.dumps(rec) + "\n")
+        f.flush()
+        print(f"  {rec['qid']} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+
+    todo = [it for it in items if it["qid"] not in done]
     with open(out_file, "a") as f:
-        for it in items:
-            qid = it["qid"]
-            if qid in done:
-                continue
-            t0 = time.time()
-            rec = {"qid": qid, "type": it["type"], "system": name, "dataset": dataset}
-            try:
-                adapter.reset(qid)
-                adapter.ingest(it)
-                t1 = time.time()
-                ctx, n_items = adapter.context(it["question"], 3000)
-                ret_ms = int((time.time() - t1) * 1000)
-                if dataset == "locomo":
-                    hyp, ptok = answer(dataset, ctx, it["question"])
-                else:
-                    hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
-                ok = judge(it["question"], str(it["answer"]), hyp)
-                rec.update({
-                    "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),
-                    "hypothesis": hyp[:1000], "answer": str(it["answer"]),
-                    "ctxTokens": tok(ctx), "promptTokens": ptok,
-                    "retrievalMs": ret_ms, "answerMs": int((time.time() - t0) * 1000) - ret_ms,
-                    "nItems": n_items,
-                })
-            except Exception as e:  # infra error — record, resume can retry
-                rec["error"] = f"{type(e).__name__}: {e}"[:300]
-                rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
-                           promptTokens=0, retrievalMs=0, answerMs=int((time.time() - t0) * 1000))
-            f.write(json.dumps(rec) + "\n")
-            f.flush()
-            print(f"  {qid} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+        if workers > 1 and adapter_factory is not None:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = []
+                for it in todo:
+                    if deadline_hit():
+                        print("benchmark deadline reached; remaining competitor questions left for resume")
+                        break
+                    futures.append(pool.submit(process, it))
+                for fut in as_completed(futures):
+                    write_rec(f, fut.result())
+        else:
+            for it in todo:
+                if deadline_hit():
+                    print("benchmark deadline reached; remaining competitor questions left for resume")
+                    break
+                write_rec(f, process(it))
 
 
 def record_skipped(name: str, dataset: str, reason: str) -> None:
@@ -153,6 +179,8 @@ class Mem0Adapter:
     """mem0ai backed by the local OpenAI-compatible LLM + embedder."""
     def __init__(self):
         from mem0 import Memory
+        import tempfile
+        history_db = Path(tempfile.mkdtemp(prefix="mem0-history-")) / "history.db"
         self._m = Memory.from_config({
             "llm": {"provider": "openai", "config": {
                 "model": LLM_MODEL, "openai_base_url": LLM_BASE_URL,
@@ -163,6 +191,7 @@ class Mem0Adapter:
             "vector_store": {"provider": "qdrant", "config": {
                 "collection_name": "bench", "embedding_model_dims": 768,
                 "path": ":memory:", "on_disk": False}},
+            "history_db_path": str(history_db),
         })
         self._uid = "bench"
 

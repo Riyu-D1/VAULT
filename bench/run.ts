@@ -63,15 +63,21 @@ const concurrency = Math.max(1, +args.concurrency! || 1);
 /** Small worker pool: questions are independent, and the local OpenAI-compatible
  * servers batch concurrent requests far better than they process them strictly
  * one at a time. Results are still appended one JSON object per line. */
+const deadlineMs = Number(process.env.BENCH_DEADLINE_EPOCH || 0) * 1000;
+function pastDeadline(): boolean {
+  return deadlineMs > 0 && Date.now() >= deadlineMs;
+}
+
 async function runPool<T>(items: T[], fn: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (next < items.length) {
+    while (next < items.length && !pastDeadline()) {
       const item = items[next++];
       await fn(item);
     }
   });
   await Promise.all(workers);
+  if (next < items.length) console.log(`deadline reached: ${items.length - next} questions left for resume`);
 }
 
 interface Rec {
