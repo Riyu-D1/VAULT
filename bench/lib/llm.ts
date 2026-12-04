@@ -24,7 +24,7 @@ export interface ChatResult {
 }
 
 export function countTokens(t: string): number {
-  return encode(t).length;
+  return encode(t, { allowedSpecial: "all" }).length;
 }
 
 function mockChat(prompt: string, o: ChatOptions): ChatResult {

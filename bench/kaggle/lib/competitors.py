@@ -31,7 +31,7 @@ try:
     import tiktoken
     _enc = tiktoken.get_encoding("cl100k_base")
     def tok(t: str) -> int:
-        return len(_enc.encode(t))
+        return len(_enc.encode(t, allowed_special="all"))
 except Exception:
     def tok(t: str) -> int:  # rough fallback
         return max(1, len(t) // 4)
