@@ -302,10 +302,11 @@ async function runLocomo() {
     console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
     // external systems (fullctx) read the raw conversation; indexed systems get a vault
     if (!system) {
-      const ctx = fullLocomoCtx(conv);
+      const sharedCtx = args.system === "oracle" ? null : fullLocomoCtx(conv);
       await runPool(todo, async ({ qa, idx }) => {
         const qid = `${conv.sample_id}#${idx}`;
         try {
+          const ctx = sharedCtx ?? oracleLocomoCtx(conv, qa);
           await answerLocomo(conv, qid, qa, ctx);
         } catch (e) {
           console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
@@ -337,6 +338,21 @@ function fullLocomoCtx(conv: LocomoConv): CtxResult {
     .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
     .join("\n\n");
   return { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+}
+
+function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxResult {
+  const t0 = Date.now();
+  const wanted = new Set((qa.evidence ?? []).flatMap((e) => e.match(/D\d+:\d+/g) ?? []));
+  let found = 0;
+  const parts: string[] = [];
+  for (const s of locomoSessions(conv.conversation)) {
+    const turns = s.turns.filter((t) => wanted.has(t.dia_id));
+    if (!turns.length) continue;
+    found += turns.length;
+    parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"));
+  }
+  const text = parts.join("\n\n");
+  return { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0, nItems: found };
 }
 
 async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][number], ctx: CtxResult) {
