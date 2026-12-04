@@ -78,7 +78,7 @@ async function embedOpenAI(texts: string[]): Promise<Float32Array[] | null> {
       method: "POST",
       headers,
       body: JSON.stringify({ model: OAI_MODEL, input: texts }),
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(Number(process.env.ENGRAM_EMBED_TIMEOUT_MS || 600_000)),
     });
     if (!r.ok) return null;
     const j = (await r.json()) as { data?: { embedding: number[] }[] };

@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-COMMIT = "fc0450d7d2906d10b7da7c6b96a3a4eec1393173"  # update when regenerating
+COMMIT = "bba03657fb4749bf0b2e5b8954f61d8dbe5f9ca7"  # update when regenerating
 
 
 def md(src):
@@ -29,13 +29,19 @@ HEADER = """\
 import os, sys, json, pathlib, subprocess
 
 # ───────────── Config — edit me ─────────────
-REPO_URL    = os.environ.get("ENGRAM_REPO", "https://github.com/YOUR-USER/engram.git")
+REPO_URL    = os.environ.get("ENGRAM_REPO", "https://github.com/Riyu-D1/VAULT.git")
 COMMIT      = os.environ.get("ENGRAM_COMMIT", "{commit}")   # pinned commit
 SUBSET      = {subset}            # e.g. 50 → quick run; None → full benchmark
 LLM_MODEL   = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "nomic-ai/nomic-embed-text-v1.5")
 USE_MOCK    = False               # True → mock LLM, smoke-test plumbing on CPU
 BUDGET      = 3000                # context budget in tokens for all systems
+TIME_BUDGET_HOURS = float(os.environ.get("BENCH_TIME_BUDGET_HOURS", "0"))  # 0 → no graceful stop
+
+if TIME_BUDGET_HOURS:
+    import time
+    os.environ["BENCH_DEADLINE_EPOCH"] = str(time.time() + TIME_BUDGET_HOURS * 3600)
+    print("benchmark deadline:", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(os.environ["BENCH_DEADLINE_EPOCH"]))))
 """
 
 SECRETS_AND_CLONE = """\
@@ -57,9 +63,23 @@ if os.environ.get("OPENAI_API_KEY"):
 
 REPO = os.environ.get("ENGRAM_REPO", REPO_URL)
 COMMIT = os.environ.get("ENGRAM_COMMIT", COMMIT)
-WORKDIR = pathlib.Path("/kaggle/working") if pathlib.Path("/kaggle/working").exists() else pathlib.Path("kaggle_work")
+ON_KAGGLE = pathlib.Path("/kaggle/working").exists()
+WORKDIR = pathlib.Path("/kaggle/working") if ON_KAGGLE else pathlib.Path("kaggle_work")
 WORKDIR.mkdir(exist_ok=True)
-REPO_DIR = WORKDIR / "engram"
+
+# Kaggle versions are fresh containers. When the previous version's output is
+# attached through kernel_sources (self-chaining), restore its incremental
+# results before benchmarking so completed questions are skipped.
+if ON_KAGGLE:
+    import shutil
+    _inroot = pathlib.Path("/kaggle/input")
+    for _prior in sorted(_inroot.glob("*/results")) if _inroot.exists() else []:
+        shutil.copytree(_prior, WORKDIR / "results", dirs_exist_ok=True)
+        print("restored prior results from", _prior)
+        break
+
+REPO_DIR = pathlib.Path("/tmp/engram") if ON_KAGGLE else WORKDIR / "engram"
+os.environ["ENGRAM_REPO_DIR"] = str(REPO_DIR)
 
 def _sh(c, check=True):
     print("$", c, flush=True)
@@ -82,7 +102,7 @@ from nbcommon import install_node, gpu_info, bench_env_check
 bench_env_check()
 install_node()
 _sh(f"cd {REPO_DIR} && npm ci")
-# python deps: embed server + competitor adapters (each optional)
+# python deps: embed server + LLM
 _sh(f"{sys.executable} -m pip install -q sentence-transformers fastapi uvicorn tiktoken")
 try:
     import vllm  # noqa
@@ -91,13 +111,11 @@ except ImportError:
         _sh(f"{sys.executable} -m pip install -q vllm", check=False)  # ~2GB
     else:
         _sh(f"{sys.executable} -m pip install -q 'llama-cpp-python[server]' --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu", check=False)
-for pkg in ("mem0ai", "basic-memory", "graphiti-core", "hindsight-api"):
-    _sh(f"{sys.executable} -m pip install -q {pkg}", check=False)
 """
 
 SERVERS = """\
 # ───────── Start local LLM + embeddings (OpenAI-compatible) ─────────
-from servers import start_llm, start_embed
+from servers import start_llm, start_embed, verify_llm_canary
 from nbcommon import gpu_info
 
 if USE_MOCK:
@@ -105,6 +123,8 @@ if USE_MOCK:
 
 llm_proc = start_llm(LLM_MODEL, backend="none" if USE_MOCK else "auto")
 embed_proc = start_embed(EMBED_MODEL)
+if not USE_MOCK:
+    verify_llm_canary(LLM_MODEL)
 """
 
 FINISH = """\
@@ -170,9 +190,10 @@ def write(name, title, run_cell, desc, subset_default="None"):
         code(FINISH),
     ])
     (d / f"{name}.ipynb").write_text(json.dumps(nbj, indent=1))
+    slug_name = name.replace("_", "-")
     (d / "kernel-metadata.json").write_text(json.dumps({
-        "id": f"YOUR-USERNAME/engram-{name}",
-        "title": f"engram-{name}",
+        "id": f"YOUR-USERNAME/engram-{slug_name}",
+        "title": f"engram-{slug_name}",
         "code_file": f"{name}.ipynb",
         "language": "python",
         "kernel_type": "notebook",
@@ -180,6 +201,7 @@ def write(name, title, run_cell, desc, subset_default="None"):
         "enable_gpu": True,
         "enable_tpu": False,
         "enable_internet": True,
+        "machine_shape": "NvidiaTeslaT4",
         "dataset_sources": [],
         "competition_sources": [],
         "kernel_sources": [],

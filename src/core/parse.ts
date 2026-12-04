@@ -69,7 +69,7 @@ const MONTHS: Record<string, number> = {
   july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
 };
 
-export const countTokens = (text: string): number => encode(text).length;
+export const countTokens = (text: string): number => encode(text, { allowedSpecial: "all" }).length;
 
 function parseDateish(y: number, m: number, d = 1): string {
   const pad = (n: number) => String(n).padStart(2, "0");

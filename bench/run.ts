@@ -58,6 +58,27 @@ const offset = +args.offset!;
 const limit = args.subset ? +args.subset : args.limit ? +args.limit : Infinity;
 const runName = args.tag ?? `${args.dataset}_${args.system}_b${budget}_${args.answer!.replace(/[:/]/g, "-")}`;
 const outFile = join(OUT, `${runName}.jsonl`);
+const concurrency = Math.max(1, +args.concurrency! || 1);
+
+/** Small worker pool: questions are independent, and the local OpenAI-compatible
+ * servers batch concurrent requests far better than they process them strictly
+ * one at a time. Results are still appended one JSON object per line. */
+const deadlineMs = Number(process.env.BENCH_DEADLINE_EPOCH || 0) * 1000;
+function pastDeadline(): boolean {
+  return deadlineMs > 0 && Date.now() >= deadlineMs;
+}
+
+async function runPool<T>(items: T[], fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length && !pastDeadline()) {
+      const item = items[next++];
+      await fn(item);
+    }
+  });
+  await Promise.all(workers);
+  if (next < items.length) console.log(`deadline reached: ${items.length - next} questions left for resume`);
+}
 
 interface Rec {
   qid: string;
@@ -129,7 +150,8 @@ async function runLme() {
   mkdirSync(WORK, { recursive: true });
 
   let n = 0;
-  for (const item of todo) {
+  const started = Date.now();
+  await runPool(todo, async (item) => {
     const t0 = Date.now();
     const isAbs = item.question_id.endsWith("_abs");
     const now = lmeDate(item.question_date);
@@ -167,9 +189,9 @@ async function runLme() {
     }
     n++;
     if (n % 5 === 0 || n === todo.length) {
-      console.log(`  [${n}/${todo.length}] elapsed ${Math.round((Date.now() - t0) / 1000)}s last`);
+      console.log(`  [${n}/${todo.length}] elapsed ${Math.round((Date.now() - started) / 1000)}s total, ${Math.round((Date.now() - t0) / 1000)}s last`);
     }
-  }
+  });
 }
 
 async function runLmeExternal(item: LmeItem, now: Date, isAbs: boolean) {
@@ -177,11 +199,13 @@ async function runLmeExternal(item: LmeItem, now: Date, isAbs: boolean) {
   if (args.system === "fullctx") {
     const t0 = Date.now();
     const text = lmeContextText(item, args.dataset === "lme_oracle" ? "oracle" : "full");
-    ctx = { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+    const trimmed = trimToBudget(text, 24000);
+    ctx = { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
   } else if (args.system === "oracle") {
     const t0 = Date.now();
     const text = lmeContextText(item, "oracle");
-    ctx = { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+    const trimmed = trimToBudget(text, 24000);
+    ctx = { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
   } else {
     // hindsight REST
     ctx = await hindsightCtx(item, budget);
@@ -266,27 +290,38 @@ async function runLocomo() {
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
 
+  let remaining = limit;
   for (const conv of convs) {
+    if (remaining <= 0) break;
     const qas = conv.qa
-      .filter((q) => q.category >= 1 && q.category <= 4)
+      .map((qa, idx) => ({ qa, idx }))
+      .filter(({ qa }) => qa.category >= 1 && qa.category <= 4)
       .filter((_, i) => (i + offset) % stride === 0)
-      .slice(0, limit);
-    const todo = qas.filter((_, i) => !done.has(`${conv.sample_id}#${i}`));
+      .slice(0, remaining);
+    remaining -= qas.length;
+    const todo = qas.filter(({ idx }) => !done.has(`${conv.sample_id}#${idx}`));
     if (!todo.length) continue;
     console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
     // external systems (fullctx) read the raw conversation; indexed systems get a vault
     if (!system) {
-      for (const qa of todo) {
-        const qid = `${conv.sample_id}#${qas.indexOf(qa)}`;
-        await answerLocomo(conv, qid, qa, fullLocomoCtx(conv));
-      }
+      const sharedCtx = args.system === "oracle" ? null : fullLocomoCtx(conv);
+      await runPool(todo, async ({ qa, idx }) => {
+        const qid = `${conv.sample_id}#${idx}`;
+        try {
+          const ctx = sharedCtx ?? oracleLocomoCtx(conv, qa);
+          await answerLocomo(conv, qid, qa, ctx);
+        } catch (e) {
+          console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
+          record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
+        }
+      });
       continue;
     }
     const dir = vaultFromLocomo(WORK, conv);
     const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
     await withVault(dir, needsVec, async (idx) => {
-      for (const qa of todo) {
-        const qid = `${conv.sample_id}#${qas.indexOf(qa)}`; // stable across resumes
+      await runPool(todo, async ({ qa, idx: qn }) => {
+        const qid = `${conv.sample_id}#${qn}`; // stable across resumes
         try {
           const ctx = await system.getContext(idx, qa.question, { budgetTokens: budget });
           await answerLocomo(conv, qid, qa, ctx);
@@ -294,7 +329,7 @@ async function runLocomo() {
           console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
           record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
         }
-      }
+      });
     });
   }
 }
@@ -304,7 +339,24 @@ function fullLocomoCtx(conv: LocomoConv): CtxResult {
   const text = locomoSessions(conv.conversation)
     .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
     .join("\n\n");
-  return { context: trimToBudget(text, 24000), tokens: countTokens(text), ms: Date.now() - t0 };
+  const trimmed = trimToBudget(text, 24000);
+  return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
+}
+
+function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxResult {
+  const t0 = Date.now();
+  const wanted = new Set((qa.evidence ?? []).flatMap((e) => e.match(/D\d+:\d+/g) ?? []));
+  let found = 0;
+  const parts: string[] = [];
+  for (const s of locomoSessions(conv.conversation)) {
+    const turns = s.turns.filter((t) => wanted.has(t.dia_id));
+    if (!turns.length) continue;
+    found += turns.length;
+    parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"));
+  }
+  const text = parts.join("\n\n");
+  const trimmed = trimToBudget(text, 24000);
+  return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0, nItems: found };
 }
 
 async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][number], ctx: CtxResult) {
@@ -354,7 +406,7 @@ async function main() {
     budget_tokens: budget, answer_model: args.answer, judge_model: args.judge,
     seed: 0, temperature: 0,
     stride, offset, subset: args.subset ? +args.subset : null,
-    commit, node: process.version,
+    concurrency, commit, node: process.version,
     gpu: process.env.BENCH_GPU || "",
     llm_backend: process.env.BENCH_MOCK_LLM === "1" ? "mock"
       : process.env.BENCH_LLM_BASE_URL ? `openai:${process.env.BENCH_LLM_BASE_URL}`

@@ -31,7 +31,7 @@ for d in (RESULTS_DIR, DATA_DIR, WORK_DIR):
 
 # Repo to install. Set ENGRAM_REPO / ENGRAM_COMMIT via Kaggle Secrets or edit
 # the config cell in the notebook.
-REPO_URL = os.environ.get("ENGRAM_REPO", "https://github.com/ENGRAM-REPO/engram.git")
+REPO_URL = os.environ.get("ENGRAM_REPO", "https://github.com/Riyu-D1/VAULT.git")
 COMMIT = os.environ.get("ENGRAM_COMMIT", "main")
 
 LLM_MODEL = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -44,11 +44,11 @@ EMBED_BASE_URL = f"http://localhost:{EMBED_PORT}/v1"
 DATASET_URLS = {
     "longmemeval_s_cleaned.json": os.environ.get(
         "LME_S_URL",
-        "https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main/longmemeval_s_cleaned.json",
+        "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_s_cleaned.json",
     ),
     "longmemeval_oracle.json": os.environ.get(
         "LME_ORACLE_URL",
-        "https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main/longmemeval_oracle.json",
+        "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_oracle.json",
     ),
     "locomo10.json": os.environ.get(
         "LOCOMO_URL",
@@ -227,7 +227,9 @@ def strip_error_rows(results_file: Path) -> int:
     for line in results_file.read_text().splitlines():
         try:
             r = json.loads(line)
-            if r.get("error") or (r.get("hypothesis", "").startswith(("TypeError", "fetch failed"))):
+            hyp = str(r.get("hypothesis", ""))
+            if (r.get("error") or hyp.startswith(("ERROR", "TypeError", "fetch failed"))
+                    or "TypeError: fetch failed" in hyp[:160]):
                 dropped += 1
                 continue
         except Exception:
@@ -262,8 +264,57 @@ def summarize_run(results_file: Path) -> dict:
     }
 
 
-def print_summary() -> list[dict]:
-    out = [summarize_run(f) for f in sorted(RESULTS_DIR.glob("*.jsonl"))]
+def _is_retrieval_jsonl(results_file: Path) -> bool:
+    """Retrieval probes use a different row schema from QA runs."""
+    try:
+        for line in results_file.read_text().splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            return "recallAll" in row or "goldRanks" in row
+    except Exception:
+        pass
+    return False
+
+
+def print_summary() -> dict:
+    """Write one machine-readable summary for QA, retrieval, agent, and skips.
+
+    Retrieval probes and QA rows share RESULTS_DIR but have different schemas;
+    mixing them previously made the final summary cell fail after the run had
+    already done the expensive work.
+    """
+    qa = []
+    for f in sorted(RESULTS_DIR.glob("*.jsonl")):
+        if _is_retrieval_jsonl(f):
+            continue
+        qa.append(summarize_run(f))
+
+    retrieval = {}
+    for f in sorted(RESULTS_DIR.glob("*.summary.json")):
+        try:
+            retrieval[f.name[:-len(".summary.json")]] = json.loads(f.read_text())
+        except Exception:
+            pass
+
+    agents = []
+    for f in sorted(RESULTS_DIR.glob("agent_tokens*.json")):
+        try:
+            agents.append(json.loads(f.read_text()))
+        except Exception:
+            pass
+
+    skipped = {}
+    for f in sorted(RESULTS_DIR.glob("*.skipped.txt")):
+        skipped[f.name[:-len(".skipped.txt")]] = f.read_text().strip()
+
+    out = {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "qa": qa,
+        "retrieval": retrieval,
+        "agent_tokens": agents,
+        "skipped": skipped,
+    }
     print(json.dumps(out, indent=2))
     (RESULTS_DIR / "summary.json").write_text(json.dumps(out, indent=2))
     return out

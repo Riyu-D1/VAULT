@@ -134,6 +134,7 @@ function summarize(rows: Row[]) {
     recall_any: rs.filter((r) => r.recallAny).length / Math.max(1, rs.length),
     recall_frac: rs.reduce((a, r) => a + r.recallFrac, 0) / Math.max(1, rs.length),
     ndcg: rs.reduce((a, r) => a + r.ndcg, 0) / Math.max(1, rs.length),
+    vec_rows: rs.filter((r) => r.hits.some((h) => h.channels.includes("vec"))).length,
     ms_p50: rs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(rs.length / 2)] ?? 0,
   });
   return {
@@ -150,6 +151,10 @@ async function retrieveLme(item: LmeItem): Promise<Row> {
   const dir = vaultFromLme(WORK, item);
   const idx = await indexVault(dir, args.embed);
   try {
+    const stats = idx.db.stats();
+    if (args.embed && stats.embedded !== stats.chunks) {
+      throw new Error(`embedding validation failed: ${stats.embedded}/${stats.chunks} chunks embedded`);
+    }
     const t0 = performance.now();
     const hits = await search(idx.db, item.question, {
       budgetTokens,
@@ -187,7 +192,8 @@ async function runLme() {
     const row = await retrieveLme(item);
     rows.push(row);
     appendFileSync(outFile, JSON.stringify(row) + "\n");
-    console.log(`${i + 1}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
+    const vec = row.hits.some((h) => h.channels.includes("vec")) ? 1 : 0;
+    console.log(`${i + 1}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} vec=${vec} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
   }
   const summary = summarize(rows);
   writeFileSync(outFile.replace(/\.jsonl$/, ".summary.json"), JSON.stringify(summary, null, 2));
@@ -210,6 +216,10 @@ async function runLocomo() {
     const dir = vaultFromLocomo(WORK, conv);
     const idx = await indexVault(dir, args.embed);
     try {
+      const stats = idx.db.stats();
+      if (args.embed && stats.embedded !== stats.chunks) {
+        throw new Error(`embedding validation failed: ${stats.embedded}/${stats.chunks} chunks embedded`);
+      }
       for (const [qi, qa] of qas.entries()) {
         const t0 = performance.now();
         const hits = await search(idx.db, qa.question, {

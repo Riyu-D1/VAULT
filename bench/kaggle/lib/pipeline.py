@@ -32,8 +32,22 @@ from nbcommon import (  # noqa: E402
 TS_SYSTEMS = {"engram", "engram-bm25", "engram-vec", "naive-rag", "naive-fts",
               "fullctx", "oracle", "hindsight"}
 PY_SYSTEMS = {"mem0", "basic-memory", "hindsight-py", "graphiti"}
+PY_PACKAGES = {"mem0": "mem0ai", "basic-memory": "basic-memory",
+               "hindsight-py": "hindsight-api", "graphiti": "graphiti-core"}
 DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
                    "basic-memory", "hindsight-py", "graphiti"]
+
+
+def deadline_exceeded() -> bool:
+    deadline = float(os.environ.get("BENCH_DEADLINE_EPOCH", "0") or 0)
+    return bool(deadline and time.time() >= deadline)
+
+
+def deadline_note() -> bool:
+    if deadline_exceeded():
+        print("benchmark deadline reached; incomplete questions remain for the next resumed kernel")
+        return True
+    return False
 
 
 def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int,
@@ -44,16 +58,25 @@ def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int
     cmd = ["npx", "tsx", "bench/run.ts", "--dataset", dataset, "--system", system,
            "--budget", str(budget), "--answer", answer, "--judge", judge,
            "--stride", str(stride), "--offset", str(offset), "--tag", run]
+    concurrency = os.environ.get("BENCH_CONCURRENCY", "4")
+    if concurrency != "1":
+        cmd += ["--concurrency", concurrency]
     if subset:
         cmd += ["--subset", str(subset)]
     print(f"$ {' '.join(cmd)}")
-    return subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    rc = subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    if rc:
+        (RESULTS_DIR / f"{dataset}_{system}.skipped.txt").write_text(
+            f"{system} SKIPPED on {dataset}: bench/run.ts exited with status {rc}\n"
+        )
+    return rc
 
 
 def _items_lme() -> list[dict]:
     data = json.loads((DATA_DIR / "longmemeval_s_cleaned.json").read_text())
     return [{
-        "qid": it["question_id"], "type": it["question_type"],
+        "qid": it["question_id"],
+        "type": it["question_type"] + ("/abs" if it["question_id"].endswith("_abs") else ""),
         "question": it["question"], "answer": it["answer"],
         "question_date": it["question_date"], "sessions": it["haystack_sessions"],
     } for it in data]
@@ -80,15 +103,20 @@ def _items_locomo() -> list[dict]:
             if ans is None:
                 continue
             items.append({
-                "qid": f"{sid}_q{i}", "type": f"locomo_cat{cat}",
+                "qid": f"{sid}#{i}", "type": f"cat{cat}",
                 "question": qa["question"], "answer": str(ans),
-                "sessions": sessions,
+                "sessions": sessions, "group": sid,
             })
     return items
 
 
 def _run_python_system(name: str, dataset: str, items: list[dict],
                        subset: int | None) -> None:
+    pkg = PY_PACKAGES.get(name)
+    if pkg:
+        cmd = [sys.executable, "-m", "pip", "install", "-q", pkg]
+        print(f"$ {' '.join(cmd)}")
+        subprocess.run(cmd, check=False)
     import competitors
     real = {"hindsight-py": "hindsight"}.get(name, name)
     out_file = RESULTS_DIR / f"{dataset}_{name}.jsonl"
@@ -98,29 +126,40 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
         competitors.record_skipped(name, dataset, f"{type(e).__name__}: {e}")
         return
     todo = items[:subset] if subset else items
+    if out_file.exists():
+        strip_error_rows(out_file)
     done = done_qids(out_file)
     todo = [it for it in todo if it["qid"] not in done]
     print(f"[{name}] {len(todo)} questions")
+    workers = int(os.environ.get("BENCH_PY_CONCURRENCY", "4" if name == "mem0" else "1"))
     meta = {
         "run": f"{dataset}_{name}", "dataset": dataset, "system": name,
         "answer_model": LLM_MODEL, "judge_model": LLM_MODEL, "seed": 0,
         "commit": COMMIT, "gpu": os.environ.get("BENCH_GPU", ""),
         "llm_backend": f"openai:{LLM_BASE_URL}", "subset": subset,
+        "concurrency": workers,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     (RESULTS_DIR / f"{dataset}_{name}.meta.json").write_text(json.dumps(meta, indent=2))
-    competitors.run_competitor(name, adapter, todo, dataset, out_file)
+    competitors.run_competitor(
+        name, adapter, todo, dataset, out_file,
+        adapter_factory=competitors.ADAPTERS[real], workers=workers,
+    )
 
 
 def run_retrieval_probe(stride: int = 20, limit: int | None = None, tag: str = "kaggle_probe") -> None:
     """Fast iteration loop: gold-session retrieval metrics without answer/judge
     cost. Validates the vector channel end-to-end before expensive QA runs."""
+    if deadline_note():
+        return
     ensure_datasets("longmemeval_s_cleaned.json")
     cmd = ["npx", "tsx", "bench/retrieval.ts", "--dataset", "lme_s",
            "--stride", str(stride), "--embed", "--tag", tag]
     if limit:
         cmd += ["--limit", str(limit)]
-    subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    rc = subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    if rc:
+        raise RuntimeError(f"retrieval probe exited with status {rc}")
 
 
 def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
@@ -131,6 +170,8 @@ def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
     ensure_datasets("longmemeval_s_cleaned.json")
     items = _items_lme()
     for s in systems:
+        if deadline_note():
+            break
         print(f"\n=== {s} (lme_s) ===")
         if s in TS_SYSTEMS:
             _tsx(s, "lme_s", subset, stride, offset, budget, answer, judge, None)
@@ -149,6 +190,8 @@ def run_locomo(systems=DEFAULT_SYSTEMS, subset: int | None = None,
     ensure_datasets("locomo10.json")
     items = _items_locomo()
     for s in systems:
+        if deadline_note():
+            break
         print(f"\n=== {s} (locomo) ===")
         if s in TS_SYSTEMS:
             _tsx(s, "locomo", subset, 1, 0, budget, answer, judge, None)
@@ -161,6 +204,8 @@ def run_locomo(systems=DEFAULT_SYSTEMS, subset: int | None = None,
 
 def run_agent(llm: str | None = None, tag: str | None = None,
               embed: bool = True) -> None:
+    if deadline_note():
+        return
     cmd = ["npx", "tsx", "bench/agent.ts"]
     if llm:
         cmd += ["--llm", llm]
@@ -169,7 +214,11 @@ def run_agent(llm: str | None = None, tag: str | None = None,
     if not embed:
         cmd += ["--embed", "false"]
     print(f"$ {' '.join(cmd)}")
-    subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    rc = subprocess.call(cmd, cwd=REPO_DIR, env=run_env())
+    if rc:
+        (RESULTS_DIR / "agent_tokens.skipped.txt").write_text(
+            f"agent_tokens SKIPPED: bench/agent.ts exited with status {rc}\n"
+        )
 
 
 def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
@@ -177,7 +226,7 @@ def run_all(subset: int | None = None, systems=DEFAULT_SYSTEMS,
     run_retrieval_probe(limit=subset)
     run_lme(systems=systems, subset=subset, answer=answer)
     run_locomo(systems=systems, subset=subset, answer=answer)
-    run_agent(llm=answer)
+    run_agent(llm=answer, tag="kaggle")
 
 
 if __name__ == "__main__":

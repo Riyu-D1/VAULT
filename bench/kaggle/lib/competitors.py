@@ -16,7 +16,9 @@ import json
 import re
 import time
 import urllib.request
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
+import threading
 
 from nbcommon import (
     DATA_DIR, EMBED_BASE_URL, EMBED_MODEL, LLM_BASE_URL, LLM_MODEL,
@@ -29,7 +31,7 @@ try:
     import tiktoken
     _enc = tiktoken.get_encoding("cl100k_base")
     def tok(t: str) -> int:
-        return len(_enc.encode(t))
+        return len(_enc.encode(t, allowed_special="all"))
 except Exception:
     def tok(t: str) -> int:  # rough fallback
         return max(1, len(t) // 4)
@@ -67,21 +69,70 @@ def f1(pred: str, ref: str) -> float:
     return 2 * pr * re_ / (pr + re_)
 
 
-_LME_JUDGE = (
-    "I will give you a question, a correct answer, and a response from a model. "
-    "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
-    "If the response is equivalent to the correct answer or contains all the intermediate "
-    "steps to get the correct answer, you should also answer yes. If the response only "
-    "contains a subset of the information required by the answer, answer no. \n\n"
-    "Question: {q}\n\nCorrect Answer: {a}\n\nModel Response: {r}\n\n"
-    "Is the model response correct? Answer yes or no only."
-)
+def lme_judge_prompt(task: str, question: str, answer: str, response: str, abstention: bool) -> str:
+    """Official LongMemEval judge prompts, mirroring bench/lib/judge.ts."""
+    if abstention:
+        return (
+            "I will give you an unanswerable question, an explanation, and a response from a model. "
+            "Please answer yes if the model correctly identifies the question as unanswerable. "
+            "The model could say that the information is incomplete, or some other information is given "
+            "but the asked information is not.\n\n"
+            f"Question: {question}\n\nExplanation: {answer}\n\nModel Response: {response}\n\n"
+            "Does the model correctly identify the question as unanswerable? Answer yes or no only."
+        )
+    if task == "temporal-reasoning":
+        return (
+            "I will give you a question, a correct answer, and a response from a model. "
+            "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+            "If the response is equivalent to the correct answer or contains all the intermediate "
+            "steps to get the correct answer, you should also answer yes. If the response only "
+            "contains a subset of the information required by the answer, answer no. In addition, "
+            "do not penalize off-by-one errors for the number of days. If the question asks for the "
+            "number of days/weeks/months, etc., and the model makes off-by-one errors (e.g., predicting "
+            "19 days when the answer is 18), the model's response is still correct. \n\n"
+            f"Question: {question}\n\nCorrect Answer: {answer}\n\nModel Response: {response}\n\n"
+            "Is the model response correct? Answer yes or no only."
+        )
+    if task == "knowledge-update":
+        return (
+            "I will give you a question, a correct answer, and a response from a model. "
+            "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+            "If the response contains some previous information along with an updated answer, "
+            "the response should be considered as correct as long as the updated answer is the required answer.\n\n"
+            f"Question: {question}\n\nCorrect Answer: {answer}\n\nModel Response: {response}\n\n"
+            "Is the model response correct? Answer yes or no only."
+        )
+    if task == "single-session-preference":
+        return (
+            "I will give you a question, a rubric for desired personalized response, and a response from a model. "
+            "Please answer yes if the response satisfies the desired response. Otherwise, answer no. "
+            "The model does not need to reflect all the points in the rubric. The response is correct as long "
+            "as it recalls and utilizes the user's personal information correctly.\n\n"
+            f"Question: {question}\n\nRubric: {answer}\n\nModel Response: {response}\n\n"
+            "Is the model response correct? Answer yes or no only."
+        )
+    return (
+        "I will give you a question, a correct answer, and a response from a model. "
+        "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+        "If the response is equivalent to the correct answer or contains all the intermediate "
+        "steps to get the correct answer, you should also answer yes. If the response only "
+        "contains a subset of the information required by the answer, answer no. \n\n"
+        f"Question: {question}\n\nCorrect Answer: {answer}\n\nModel Response: {response}\n\n"
+        "Is the model response correct? Answer yes or no only."
+    )
 
 
-def judge(q: str, a: str, r: str) -> bool:
+def judge(dataset: str, it: dict, response: str) -> bool:
+    answer_text = str(it["answer"])
     if __import__("os").environ.get("BENCH_MOCK_LLM") == "1":
-        return f1(r, a) > 0
-    txt, _ = chat(_LME_JUDGE.format(q=q, a=a, r=r), max_tokens=10)
+        return f1(response, answer_text) > 0
+    if dataset == "locomo":
+        prompt = lme_judge_prompt("", it["question"], answer_text, response, False)
+    else:
+        prompt = lme_judge_prompt(
+            str(it["type"]).removesuffix("/abs"), it["question"], answer_text, response,
+            str(it["qid"]).endswith("_abs"))
+    txt, _ = chat(prompt, max_tokens=10)
     return bool(re.search(r"\byes\b", txt, re.I))
 
 
@@ -100,47 +151,151 @@ _LOCOMO_ANSWER = (
 
 def answer(dataset: str, ctx: str, q: str, date: str = "") -> tuple[str, int]:
     p = (_LOCOMO_ANSWER if dataset == "locomo" else _LME_ANSWER).format(ctx=ctx, q=q, date=date)
-    return chat(p)
+    return chat(p, max_tokens=256 if dataset == "locomo" else 512)
 
 
 # ---------------- generic run loop ----------------
 
 def run_competitor(name: str, adapter, items: list[dict], dataset: str,
-                   out_file: Path, resume: bool = True) -> None:
+                   out_file: Path, resume: bool = True,
+                   adapter_factory=None, workers: int = 1) -> None:
     done = done_qids(out_file) if resume else set()
-    with open(out_file, "a") as f:
-        for it in items:
-            qid = it["qid"]
-            if qid in done:
-                continue
-            t0 = time.time()
-            rec = {"qid": qid, "type": it["type"], "system": name, "dataset": dataset}
-            try:
-                adapter.reset(qid)
-                adapter.ingest(it)
-                t1 = time.time()
-                ctx, n_items = adapter.context(it["question"], 3000)
-                ret_ms = int((time.time() - t1) * 1000)
-                if dataset == "locomo":
-                    hyp, ptok = answer(dataset, ctx, it["question"])
-                else:
-                    hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
-                ok = judge(it["question"], str(it["answer"]), hyp)
-                rec.update({
-                    "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),
-                    "hypothesis": hyp[:1000], "answer": str(it["answer"]),
-                    "ctxTokens": tok(ctx), "promptTokens": ptok,
-                    "retrievalMs": ret_ms, "answerMs": int((time.time() - t0) * 1000) - ret_ms,
-                    "nItems": n_items,
-                })
-            except Exception as e:  # infra error — record, resume can retry
-                rec["error"] = f"{type(e).__name__}: {e}"[:300]
-                rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
-                           promptTokens=0, retrievalMs=0, answerMs=int((time.time() - t0) * 1000))
+    write_lock = threading.Lock()
+
+    def deadline_hit() -> bool:
+        deadline = float(os.environ.get("BENCH_DEADLINE_EPOCH", "0") or 0)
+        return bool(deadline and time.time() >= deadline)
+
+    def base_rec(it):
+        return {"qid": it["qid"], "type": it["type"], "system": name, "dataset": dataset}
+
+    def error_rec(it, e, ingest_ms=0):
+        rec = base_rec(it)
+        rec["error"] = f"{type(e).__name__}: {e}"[:300]
+        rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
+                   promptTokens=0, retrievalMs=0, answerMs=0, nItems=0,
+                   ingestMs=ingest_ms)
+        return rec
+
+    def answer_with_adapter(ad, it, ingest_ms=0):
+        rec = base_rec(it)
+        try:
+            t1 = time.time()
+            ctx, n_items = ad.context(it["question"], 3000)
+            ret_ms = int((time.time() - t1) * 1000)
+            a0 = time.time()
+            if dataset == "locomo":
+                hyp, ptok = answer(dataset, ctx, it["question"])
+            else:
+                hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
+            answer_ms = int((time.time() - a0) * 1000)
+            j0 = time.time()
+            ok = judge(dataset, it, hyp)
+            judge_ms = int((time.time() - j0) * 1000)
+            rec.update({
+                "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),
+                "hypothesis": hyp[:1000], "answer": str(it["answer"]),
+                "ctxTokens": tok(ctx), "promptTokens": ptok,
+                "retrievalMs": ret_ms, "answerMs": answer_ms,
+                "judgeMs": judge_ms, "ingestMs": ingest_ms,
+                "nItems": n_items,
+            })
+        except Exception as e:  # infra error — record, resume can retry
+            rec = error_rec(it, e, ingest_ms)
+        return rec
+
+    def process(it):
+        t0 = time.time()
+        try:
+            ad = adapter_factory() if adapter_factory is not None else adapter
+            ad.reset(it["qid"])
+            ad.ingest(it)
+            ingest_ms = int((time.time() - t0) * 1000)
+        except Exception as e:
+            return error_rec(it, e, int((time.time() - t0) * 1000))
+        return answer_with_adapter(ad, it, ingest_ms)
+
+    def write_rec(f, rec):
+        with write_lock:
             f.write(json.dumps(rec) + "\n")
             f.flush()
-            print(f"  {qid} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+            print(f"  {rec['qid']} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
 
+    def group_key(it):
+        if it.get("group"):
+            return str(it["group"])
+        qid = str(it["qid"])
+        return qid.rsplit("_q", 1)[0] if "_q" in qid else qid
+
+    def process_group(f, key, group_items):
+        t0 = time.time()
+        try:
+            ad = adapter_factory() if adapter_factory is not None else adapter
+            ad.reset(key)
+            ad.ingest(group_items[0])
+            ingest_ms = int((time.time() - t0) * 1000)
+        except Exception as e:
+            write_rec(f, error_rec(group_items[0], e, int((time.time() - t0) * 1000)))
+            return
+        first = True
+        for it in group_items:
+            if deadline_hit():
+                print("benchmark deadline reached; remaining competitor questions left for resume")
+                break
+            rec = answer_with_adapter(ad, it, ingest_ms if first else 0)
+            first = False
+            write_rec(f, rec)
+
+    todo = [it for it in items if it["qid"] not in done]
+    with open(out_file, "a") as f:
+        if dataset == "locomo":
+            groups = {}
+            for it in todo:
+                groups.setdefault(group_key(it), []).append(it)
+            if workers > 1 and adapter_factory is not None:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = []
+                    for key, group_items in groups.items():
+                        if deadline_hit():
+                            print("benchmark deadline reached; remaining competitor groups left for resume")
+                            break
+                        futures.append(pool.submit(process_group, f, key, group_items))
+                    for fut in as_completed(futures):
+                        fut.result()
+            else:
+                for key, group_items in groups.items():
+                    if deadline_hit():
+                        print("benchmark deadline reached; remaining competitor groups left for resume")
+                        break
+                    process_group(f, key, group_items)
+            return
+
+        if workers > 1 and adapter_factory is not None:
+            # Keep at most `workers` LME questions in flight. Submitting the full
+            # todo list would queue hundreds of expensive ingestions behind the
+            # executor and they would continue long after the checkpoint deadline.
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                pending = set()
+                idx = 0
+                while idx < len(todo) or pending:
+                    while idx < len(todo) and len(pending) < workers:
+                        if deadline_hit():
+                            print("benchmark deadline reached; remaining competitor questions left for resume")
+                            idx = len(todo)
+                            break
+                        pending.add(pool.submit(process, todo[idx]))
+                        idx += 1
+                    if not pending:
+                        break
+                    finished, pending = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
+                    for fut in finished:
+                        write_rec(f, fut.result())
+        else:
+            for it in todo:
+                if deadline_hit():
+                    print("benchmark deadline reached; remaining competitor questions left for resume")
+                    break
+                write_rec(f, process(it))
 
 def record_skipped(name: str, dataset: str, reason: str) -> None:
     p = RESULTS_DIR / f"{dataset}_{name}.skipped.txt"
@@ -153,16 +308,19 @@ class Mem0Adapter:
     """mem0ai backed by the local OpenAI-compatible LLM + embedder."""
     def __init__(self):
         from mem0 import Memory
+        import tempfile
+        history_db = Path(tempfile.mkdtemp(prefix="mem0-history-")) / "history.db"
         self._m = Memory.from_config({
             "llm": {"provider": "openai", "config": {
                 "model": LLM_MODEL, "openai_base_url": LLM_BASE_URL,
                 "api_key": "unused", "temperature": 0}},
             "embedder": {"provider": "openai", "config": {
                 "model": EMBED_MODEL, "openai_base_url": EMBED_BASE_URL,
-                "api_key": "unused", "embedding_dims": 384}},
+                "api_key": "unused", "embedding_dims": 768}},
             "vector_store": {"provider": "qdrant", "config": {
-                "collection_name": "bench", "embedding_model_dims": 384,
+                "collection_name": "bench", "embedding_model_dims": 768,
                 "path": ":memory:", "on_disk": False}},
+            "history_db_path": str(history_db),
         })
         self._uid = "bench"
 
@@ -175,7 +333,10 @@ class Mem0Adapter:
             self._m.add(msgs, user_id=self._uid)
 
     def context(self, question, budget):
-        hits = self._m.search(question, user_id=self._uid, limit=20)
+        try:
+            hits = self._m.search(question, filters={"user_id": self._uid}, top_k=20)
+        except (TypeError, ValueError):
+            hits = self._m.search(question, user_id=self._uid, limit=20)
         mems = [h["memory"] for h in hits.get("results", hits if isinstance(hits, list) else [])]
         ctx, n = [], 0
         for m in mems:
@@ -199,38 +360,41 @@ class BasicMemoryAdapter:
     def __init__(self):
         import basic_memory  # noqa: F401
         self._home = Path(tempfile.mkdtemp(prefix="bm-home-"))
-        self._env = {**os.environ, "BASIC_MEMORY_HOME": str(self._home)}
+        self._env = dict(os.environ)
         self._dir = self._home
+        self.reset("initial")
 
     def reset(self, qid):
         self._dir = Path(tempfile.mkdtemp(prefix=f"bm-{qid}-"))
+        self._env = {
+            **os.environ,
+            "HOME": str(self._dir),
+            "BASIC_MEMORY_HOME": str(self._dir / "basic-memory"),
+            "BASIC_MEMORY_CONFIG_DIR": str(self._dir / ".basic-memory"),
+        }
 
     def ingest(self, it):
-        # one markdown note per session, then rebuild the FTS index
-        os.environ["BASIC_MEMORY_HOME"] = str(self._dir)
-        env = {**self._env, "BASIC_MEMORY_HOME": str(self._dir)}
+        # one markdown note per session; current basic-memory versions index on write
         for i, sess in enumerate(it.get("sessions", [])):
             body = "\n\n".join(f"**{t['role']}**: {t['content']}" for t in sess)
             r = subprocess.run(
-                ["bm", "tool", "write-note", "--title", f"session_{i}", "--folder", "sessions",
-                 "--content", body],
-                env=env, capture_output=True, text=True, timeout=120)
+                ["bm", "tool", "write", "--title", f"session_{i}", "--directory", "sessions"],
+                env=self._env, input=body, capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
-                raise RuntimeError(f"bm write-note failed: {r.stderr[:200]}")
-        subprocess.run(["bm", "sync"], env=env, capture_output=True, timeout=300)
+                raise RuntimeError(f"bm write failed: {r.stderr[:200]}")
 
     def context(self, question, budget):
-        env = {**self._env, "BASIC_MEMORY_HOME": str(self._dir)}
         r = subprocess.run(
-            ["bm", "tool", "search-notes", "--query", question, "--page_size", "20"],
-            env=env, capture_output=True, text=True, timeout=120)
+            ["bm", "tool", "search", question, "--page-size", "20", "--json"],
+            env=self._env, capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             raise RuntimeError(f"bm search failed: {r.stderr[:200]}")
+        data = json.loads(r.stdout or "{}")
         ctx, n = [], 0
-        for line in r.stdout.splitlines():
-            if not line.strip() or n + tok(line) > budget:
-                continue
-            ctx.append(line); n += tok(line)
+        for hit in data.get("results", []):
+            text = hit.get("content", "")
+            if text and n + tok(text) <= budget:
+                ctx.append(text); n += tok(text)
         return "\n".join(ctx), len(ctx)
 
 
@@ -305,14 +469,14 @@ class GraphitiAdapter:
         import asyncio
         for i, sess in enumerate(it.get("sessions", [])):
             body = "\n".join(f"{t['role']}: {t['content']}" for t in sess)
-            asyncio.get_event_loop().run_until_complete(
+            asyncio.run(
                 self._g.add_episode(f"{self._gid}_s{i}", body, source=__import__(
                     "graphiti_core.nodes", fromlist=["EpisodeType"]).EpisodeType.message,
                     source_description="chat session"))
 
     def context(self, question, budget):
         import asyncio
-        edges = asyncio.get_event_loop().run_until_complete(self._g.search(question, num_results=20))
+        edges = asyncio.run(self._g.search(question, num_results=20))
         ctx, n = [], 0
         for e in edges:
             t = getattr(e, "fact", str(e))

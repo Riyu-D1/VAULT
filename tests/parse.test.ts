@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { parseNote, chunkSections, splitSectionsTest } from "./helpers.js";
+import { countTokens } from "../src/core/parse.js";
 
 describe("parseNote", () => {
   it("parses frontmatter, title, tags, links, dates", () => {
@@ -42,6 +43,10 @@ Inline #propulsion tag and \`#notatag\` in code.
     expect(note.title).toBe("plain");
     expect(note.chunks.length).toBe(1);
     expect(note.chunks[0].headingPath).toBe("");
+  });
+
+  it("counts literal special-token text without crashing", () => {
+    expect(countTokens("ordinary text <|endoftext|> more text")).toBeGreaterThan(0);
   });
 
   it("does not extract wikilinks inside code fences", () => {
