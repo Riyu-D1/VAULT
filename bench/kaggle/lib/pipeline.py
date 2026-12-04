@@ -104,7 +104,7 @@ def _items_locomo() -> list[dict]:
             items.append({
                 "qid": f"{sid}_q{i}", "type": f"locomo_cat{cat}",
                 "question": qa["question"], "answer": str(ans),
-                "sessions": sessions,
+                "sessions": sessions, "group": sid,
             })
     return items
 

@@ -18,6 +18,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+import threading
 
 from nbcommon import (
     DATA_DIR, EMBED_BASE_URL, EMBED_MODEL, LLM_BASE_URL, LLM_MODEL,
@@ -110,46 +111,116 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                    out_file: Path, resume: bool = True,
                    adapter_factory=None, workers: int = 1) -> None:
     done = done_qids(out_file) if resume else set()
+    write_lock = threading.Lock()
+
     def deadline_hit() -> bool:
         deadline = float(os.environ.get("BENCH_DEADLINE_EPOCH", "0") or 0)
         return bool(deadline and time.time() >= deadline)
 
-    def process(it):
-        qid = it["qid"]
-        t0 = time.time()
-        rec = {"qid": qid, "type": it["type"], "system": name, "dataset": dataset}
+    def base_rec(it):
+        return {"qid": it["qid"], "type": it["type"], "system": name, "dataset": dataset}
+
+    def error_rec(it, e, ingest_ms=0):
+        rec = base_rec(it)
+        rec["error"] = f"{type(e).__name__}: {e}"[:300]
+        rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
+                   promptTokens=0, retrievalMs=0, answerMs=0, nItems=0,
+                   ingestMs=ingest_ms)
+        return rec
+
+    def answer_with_adapter(ad, it, ingest_ms=0):
+        rec = base_rec(it)
         try:
-            ad = adapter_factory() if adapter_factory is not None else adapter
-            ad.reset(qid)
-            ad.ingest(it)
             t1 = time.time()
             ctx, n_items = ad.context(it["question"], 3000)
             ret_ms = int((time.time() - t1) * 1000)
+            a0 = time.time()
             if dataset == "locomo":
                 hyp, ptok = answer(dataset, ctx, it["question"])
             else:
                 hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
+            answer_ms = int((time.time() - a0) * 1000)
+            j0 = time.time()
             ok = judge(it["question"], str(it["answer"]), hyp)
+            judge_ms = int((time.time() - j0) * 1000)
             rec.update({
                 "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),
                 "hypothesis": hyp[:1000], "answer": str(it["answer"]),
                 "ctxTokens": tok(ctx), "promptTokens": ptok,
-                "retrievalMs": ret_ms, "answerMs": int((time.time() - t0) * 1000) - ret_ms,
+                "retrievalMs": ret_ms, "answerMs": answer_ms,
+                "judgeMs": judge_ms, "ingestMs": ingest_ms,
                 "nItems": n_items,
             })
         except Exception as e:  # infra error — record, resume can retry
-            rec["error"] = f"{type(e).__name__}: {e}"[:300]
-            rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
-                       promptTokens=0, retrievalMs=0, answerMs=int((time.time() - t0) * 1000))
+            rec = error_rec(it, e, ingest_ms)
         return rec
 
+    def process(it):
+        t0 = time.time()
+        try:
+            ad = adapter_factory() if adapter_factory is not None else adapter
+            ad.reset(it["qid"])
+            ad.ingest(it)
+            ingest_ms = int((time.time() - t0) * 1000)
+        except Exception as e:
+            return error_rec(it, e, int((time.time() - t0) * 1000))
+        return answer_with_adapter(ad, it, ingest_ms)
+
     def write_rec(f, rec):
-        f.write(json.dumps(rec) + "\n")
-        f.flush()
-        print(f"  {rec['qid']} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+        with write_lock:
+            f.write(json.dumps(rec) + "\n")
+            f.flush()
+            print(f"  {rec['qid']} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+
+    def group_key(it):
+        if it.get("group"):
+            return str(it["group"])
+        qid = str(it["qid"])
+        return qid.rsplit("_q", 1)[0] if "_q" in qid else qid
+
+    def process_group(f, key, group_items):
+        t0 = time.time()
+        try:
+            ad = adapter_factory() if adapter_factory is not None else adapter
+            ad.reset(key)
+            ad.ingest(group_items[0])
+            ingest_ms = int((time.time() - t0) * 1000)
+        except Exception as e:
+            write_rec(f, error_rec(group_items[0], e, int((time.time() - t0) * 1000)))
+            return
+        first = True
+        for it in group_items:
+            if deadline_hit():
+                print("benchmark deadline reached; remaining competitor questions left for resume")
+                break
+            rec = answer_with_adapter(ad, it, ingest_ms if first else 0)
+            first = False
+            write_rec(f, rec)
 
     todo = [it for it in items if it["qid"] not in done]
     with open(out_file, "a") as f:
+        if dataset == "locomo":
+            groups = {}
+            for it in todo:
+                groups.setdefault(group_key(it), []).append(it)
+            if workers > 1 and adapter_factory is not None:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = []
+                    for key, group_items in groups.items():
+                        if deadline_hit():
+                            print("benchmark deadline reached; remaining competitor groups left for resume")
+                            break
+                        futures.append(pool.submit(process_group, f, key, group_items))
+                    for fut in as_completed(futures):
+                        fut.result()
+            else:
+                for key, group_items in groups.items():
+                    if deadline_hit():
+                        print("benchmark deadline reached; remaining competitor groups left for resume")
+                        break
+                    process_group(f, key, group_items)
+            return
+
         if workers > 1 and adapter_factory is not None:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = []
@@ -166,7 +237,6 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                     print("benchmark deadline reached; remaining competitor questions left for resume")
                     break
                 write_rec(f, process(it))
-
 
 def record_skipped(name: str, dataset: str, reason: str) -> None:
     p = RESULTS_DIR / f"{dataset}_{name}.skipped.txt"
