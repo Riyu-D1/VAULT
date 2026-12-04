@@ -204,7 +204,10 @@ class Mem0Adapter:
             self._m.add(msgs, user_id=self._uid)
 
     def context(self, question, budget):
-        hits = self._m.search(question, user_id=self._uid, limit=20)
+        try:
+            hits = self._m.search(question, filters={"user_id": self._uid}, top_k=20)
+        except (TypeError, ValueError):
+            hits = self._m.search(question, user_id=self._uid, limit=20)
         mems = [h["memory"] for h in hits.get("results", hits if isinstance(hits, list) else [])]
         ctx, n = [], 0
         for m in mems:
@@ -235,31 +238,29 @@ class BasicMemoryAdapter:
         self._dir = Path(tempfile.mkdtemp(prefix=f"bm-{qid}-"))
 
     def ingest(self, it):
-        # one markdown note per session, then rebuild the FTS index
-        os.environ["BASIC_MEMORY_HOME"] = str(self._dir)
-        env = {**self._env, "BASIC_MEMORY_HOME": str(self._dir)}
+        # one markdown note per session; current basic-memory versions index on write
+        env = {**self._env, "HOME": str(self._dir)}
         for i, sess in enumerate(it.get("sessions", [])):
             body = "\n\n".join(f"**{t['role']}**: {t['content']}" for t in sess)
             r = subprocess.run(
-                ["bm", "tool", "write-note", "--title", f"session_{i}", "--folder", "sessions",
-                 "--content", body],
-                env=env, capture_output=True, text=True, timeout=120)
+                ["bm", "tool", "write", "--title", f"session_{i}", "--directory", "sessions"],
+                env=env, input=body, capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
-                raise RuntimeError(f"bm write-note failed: {r.stderr[:200]}")
-        subprocess.run(["bm", "sync"], env=env, capture_output=True, timeout=300)
+                raise RuntimeError(f"bm write failed: {r.stderr[:200]}")
 
     def context(self, question, budget):
-        env = {**self._env, "BASIC_MEMORY_HOME": str(self._dir)}
+        env = {**self._env, "HOME": str(self._dir)}
         r = subprocess.run(
-            ["bm", "tool", "search-notes", "--query", question, "--page_size", "20"],
+            ["bm", "tool", "search", question, "--page-size", "20", "--json"],
             env=env, capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             raise RuntimeError(f"bm search failed: {r.stderr[:200]}")
+        data = json.loads(r.stdout or "{}")
         ctx, n = [], 0
-        for line in r.stdout.splitlines():
-            if not line.strip() or n + tok(line) > budget:
-                continue
-            ctx.append(line); n += tok(line)
+        for hit in data.get("results", []):
+            text = hit.get("content", "")
+            if text and n + tok(text) <= budget:
+                ctx.append(text); n += tok(text)
         return "\n".join(ctx), len(ctx)
 
 
