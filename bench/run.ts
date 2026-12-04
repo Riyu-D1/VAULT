@@ -282,19 +282,23 @@ async function runLocomo() {
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
 
+  let remaining = limit;
   for (const conv of convs) {
+    if (remaining <= 0) break;
     const qas = conv.qa
-      .filter((q) => q.category >= 1 && q.category <= 4)
+      .map((qa, idx) => ({ qa, idx }))
+      .filter(({ qa }) => qa.category >= 1 && qa.category <= 4)
       .filter((_, i) => (i + offset) % stride === 0)
-      .slice(0, limit);
-    const todo = qas.filter((_, i) => !done.has(`${conv.sample_id}#${i}`));
+      .slice(0, remaining);
+    remaining -= qas.length;
+    const todo = qas.filter(({ idx }) => !done.has(`${conv.sample_id}#${idx}`));
     if (!todo.length) continue;
     console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
     // external systems (fullctx) read the raw conversation; indexed systems get a vault
     if (!system) {
       const ctx = fullLocomoCtx(conv);
-      await runPool(todo, async (qa) => {
-        const qid = `${conv.sample_id}#${qas.indexOf(qa)}`;
+      await runPool(todo, async ({ qa, idx }) => {
+        const qid = `${conv.sample_id}#${idx}`;
         try {
           await answerLocomo(conv, qid, qa, ctx);
         } catch (e) {
@@ -307,8 +311,8 @@ async function runLocomo() {
     const dir = vaultFromLocomo(WORK, conv);
     const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
     await withVault(dir, needsVec, async (idx) => {
-      await runPool(todo, async (qa) => {
-        const qid = `${conv.sample_id}#${qas.indexOf(qa)}`; // stable across resumes
+      await runPool(todo, async ({ qa, idx: qn }) => {
+        const qid = `${conv.sample_id}#${qn}`; // stable across resumes
         try {
           const ctx = await system.getContext(idx, qa.question, { budgetTokens: budget });
           await answerLocomo(conv, qid, qa, ctx);

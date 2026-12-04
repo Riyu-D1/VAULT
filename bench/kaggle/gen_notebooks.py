@@ -109,7 +109,7 @@ except ImportError:
 
 SERVERS = """\
 # ───────── Start local LLM + embeddings (OpenAI-compatible) ─────────
-from servers import start_llm, start_embed
+from servers import start_llm, start_embed, verify_llm_canary
 from nbcommon import gpu_info
 
 if USE_MOCK:
@@ -117,6 +117,8 @@ if USE_MOCK:
 
 llm_proc = start_llm(LLM_MODEL, backend="none" if USE_MOCK else "auto")
 embed_proc = start_embed(EMBED_MODEL)
+if not USE_MOCK:
+    verify_llm_canary(LLM_MODEL)
 """
 
 FINISH = """\

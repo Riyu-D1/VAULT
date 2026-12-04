@@ -4,13 +4,16 @@ LLM: prefers vLLM (T4/A100). Falls back to llama-cpp-python's server when
 vLLM can't run (e.g. P100 sm60 or no GPU). Both expose /v1/chat/completions.
 
 Embeddings: a small FastAPI shim around sentence-transformers exposing
-/v1/embeddings — runs on CPU, so it works in every environment.
+/v1/embeddings — uses a spare GPU when available and CPU otherwise.
 """
 
+import json
 import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from nbcommon import (
@@ -67,15 +70,16 @@ def start_llm(model: str = LLM_MODEL, port: int = LLM_PORT, backend: str = "auto
     if backend in ("auto", "vllm"):
         try:
             import vllm  # noqa: F401
-            gpu_mem = "0.90" if not any("T4" in g for g in gpus) else "0.85"
+            is_t4 = any("T4" in g for g in gpus)
+            gpu_mem = os.environ.get("BENCH_VLLM_GPU_MEM", "0.80" if is_t4 else "0.90")
             tp = int(os.environ.get("BENCH_VLLM_TP", str(max(1, len(gpus)))))
             cmd = [
                 sys.executable, "-m", "vllm.entrypoints.openai.api_server",
                 "--model", model, "--port", str(port),
-                "--max-model-len", os.environ.get("BENCH_MAX_CTX", "24576"),
+                "--max-model-len", os.environ.get("BENCH_MAX_CTX", "32768"),
                 "--gpu-memory-utilization", gpu_mem,
                 "--tensor-parallel-size", str(tp),
-                "--max-num-seqs", os.environ.get("BENCH_VLLM_MAX_NUM_SEQS", "32"),
+                "--max-num-seqs", os.environ.get("BENCH_VLLM_MAX_NUM_SEQS", "8" if is_t4 else "32"),
                 "--disable-log-requests",
             ]
             if any(("T4" in g or "P100" in g) for g in gpus):
@@ -111,8 +115,46 @@ def start_llm(model: str = LLM_MODEL, port: int = LLM_PORT, backend: str = "auto
 
 def start_embed(model: str = EMBED_MODEL, port: int = EMBED_PORT) -> subprocess.Popen:
     script = Path(__file__).with_name("embed_server.py")
-    proc = _spawn([sys.executable, str(script), model, str(port)], "embed.log")
-    if not wait_http(f"{EMBED_BASE_URL.replace('/v1', '')}/health", timeout=900, proc=proc):
+    env = os.environ.copy()
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    proc = _spawn([sys.executable, str(script), model, str(port)], "embed.log", env=env)
+    health_url = f"{EMBED_BASE_URL.replace('/v1', '')}/health"
+    if not wait_http(health_url, timeout=900, proc=proc):
         raise RuntimeError("embed server failed to become ready; see logs/embed.log")
+    try:
+        with urllib.request.urlopen(health_url, timeout=30) as r:
+            print("embedding health:", r.read().decode()[:500])
+    except Exception as e:
+        raise RuntimeError(f"embed server health check failed after startup: {e}") from e
     print(f"embeddings serving {model} on :{port}")
     return proc
+
+
+def verify_llm_canary(model: str = LLM_MODEL, port: int = LLM_PORT, timeout: int = 180) -> None:
+    """Run one tiny completion after embeddings have allocated their memory.
+
+    `/models` only proves the API process is listening; the v2 smoke showed that
+    the engine can still die on the first real inference when the embedder takes
+    the remaining T4 memory. A canary turns that infrastructure failure into an
+    immediate notebook error instead of hours of per-question fetch failures.
+    """
+    url = f"http://localhost:{port}/v1/chat/completions"
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
+        "temperature": 0,
+        "max_tokens": 4,
+        "seed": 0,
+    }
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    if os.environ.get("BENCH_LLM_API_KEY"):
+        headers["Authorization"] = f"Bearer {os.environ['BENCH_LLM_API_KEY']}"
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode())
+        text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        print(f"llm canary ok on :{port}: {text[:40]!r}")
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError) as e:
+        raise RuntimeError(f"LLM canary failed after server startup; see logs/vllm.log ({e})") from e
