@@ -16,7 +16,7 @@ import json
 import re
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 import threading
 
@@ -222,15 +222,25 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
             return
 
         if workers > 1 and adapter_factory is not None:
+            # Keep at most `workers` LME questions in flight. Submitting the full
+            # todo list would queue hundreds of expensive ingestions behind the
+            # executor and they would continue long after the checkpoint deadline.
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = []
-                for it in todo:
-                    if deadline_hit():
-                        print("benchmark deadline reached; remaining competitor questions left for resume")
+                pending = set()
+                idx = 0
+                while idx < len(todo) or pending:
+                    while idx < len(todo) and len(pending) < workers:
+                        if deadline_hit():
+                            print("benchmark deadline reached; remaining competitor questions left for resume")
+                            idx = len(todo)
+                            break
+                        pending.add(pool.submit(process, todo[idx]))
+                        idx += 1
+                    if not pending:
                         break
-                    futures.append(pool.submit(process, it))
-                for fut in as_completed(futures):
-                    write_rec(f, fut.result())
+                    finished, pending = wait(pending, timeout=5, return_when=FIRST_COMPLETED)
+                    for fut in finished:
+                        write_rec(f, fut.result())
         else:
             for it in todo:
                 if deadline_hit():
