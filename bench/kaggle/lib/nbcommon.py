@@ -227,7 +227,9 @@ def strip_error_rows(results_file: Path) -> int:
     for line in results_file.read_text().splitlines():
         try:
             r = json.loads(line)
-            if r.get("error") or (r.get("hypothesis", "").startswith(("TypeError", "fetch failed"))):
+            hyp = str(r.get("hypothesis", ""))
+            if (r.get("error") or hyp.startswith(("ERROR", "TypeError", "fetch failed"))
+                    or "TypeError: fetch failed" in hyp[:160]):
                 dropped += 1
                 continue
         except Exception:

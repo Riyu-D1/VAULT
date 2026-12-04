@@ -69,21 +69,70 @@ def f1(pred: str, ref: str) -> float:
     return 2 * pr * re_ / (pr + re_)
 
 
-_LME_JUDGE = (
-    "I will give you a question, a correct answer, and a response from a model. "
-    "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
-    "If the response is equivalent to the correct answer or contains all the intermediate "
-    "steps to get the correct answer, you should also answer yes. If the response only "
-    "contains a subset of the information required by the answer, answer no. \n\n"
-    "Question: {q}\n\nCorrect Answer: {a}\n\nModel Response: {r}\n\n"
-    "Is the model response correct? Answer yes or no only."
-)
+def lme_judge_prompt(task: str, question: str, answer: str, response: str, abstention: bool) -> str:
+    """Official LongMemEval judge prompts, mirroring bench/lib/judge.ts."""
+    if abstention:
+        return (
+            "I will give you an unanswerable question, an explanation, and a response from a model. "
+            "Please answer yes if the model correctly identifies the question as unanswerable. "
+            "The model could say that the information is incomplete, or some other information is given "
+            "but the asked information is not.\n\n"
+            f"Question: {question}\n\nExplanation: {answer}\n\nModel Response: {response}\n\n"
+            "Does the model correctly identify the question as unanswerable? Answer yes or no only."
+        )
+    if task == "temporal-reasoning":
+        return (
+            "I will give you a question, a correct answer, and a response from a model. "
+            "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+            "If the response is equivalent to the correct answer or contains all the intermediate "
+            "steps to get the correct answer, you should also answer yes. If the response only "
+            "contains a subset of the information required by the answer, answer no. In addition, "
+            "do not penalize off-by-one errors for the number of days. If the question asks for the "
+            "number of days/weeks/months, etc., and the model makes off-by-one errors (e.g., predicting "
+            "19 days when the answer is 18), the model's response is still correct. \n\n"
+            f"Question: {question}\n\nCorrect Answer: {answer}\n\nModel Response: {response}\n\n"
+            "Is the model response correct? Answer yes or no only."
+        )
+    if task == "knowledge-update":
+        return (
+            "I will give you a question, a correct answer, and a response from a model. "
+            "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+            "If the response contains some previous information along with an updated answer, "
+            "the response should be considered as correct as long as the updated answer is the required answer.\n\n"
+            f"Question: {question}\n\nCorrect Answer: {answer}\n\nModel Response: {response}\n\n"
+            "Is the model response correct? Answer yes or no only."
+        )
+    if task == "single-session-preference":
+        return (
+            "I will give you a question, a rubric for desired personalized response, and a response from a model. "
+            "Please answer yes if the response satisfies the desired response. Otherwise, answer no. "
+            "The model does not need to reflect all the points in the rubric. The response is correct as long "
+            "as it recalls and utilizes the user's personal information correctly.\n\n"
+            f"Question: {question}\n\nRubric: {answer}\n\nModel Response: {response}\n\n"
+            "Is the model response correct? Answer yes or no only."
+        )
+    return (
+        "I will give you a question, a correct answer, and a response from a model. "
+        "Please answer yes if the response contains the correct answer. Otherwise, answer no. "
+        "If the response is equivalent to the correct answer or contains all the intermediate "
+        "steps to get the correct answer, you should also answer yes. If the response only "
+        "contains a subset of the information required by the answer, answer no. \n\n"
+        f"Question: {question}\n\nCorrect Answer: {answer}\n\nModel Response: {response}\n\n"
+        "Is the model response correct? Answer yes or no only."
+    )
 
 
-def judge(q: str, a: str, r: str) -> bool:
+def judge(dataset: str, it: dict, response: str) -> bool:
+    answer_text = str(it["answer"])
     if __import__("os").environ.get("BENCH_MOCK_LLM") == "1":
-        return f1(r, a) > 0
-    txt, _ = chat(_LME_JUDGE.format(q=q, a=a, r=r), max_tokens=10)
+        return f1(response, answer_text) > 0
+    if dataset == "locomo":
+        prompt = lme_judge_prompt("", it["question"], answer_text, response, False)
+    else:
+        prompt = lme_judge_prompt(
+            str(it["type"]).removesuffix("/abs"), it["question"], answer_text, response,
+            str(it["qid"]).endswith("_abs"))
+    txt, _ = chat(prompt, max_tokens=10)
     return bool(re.search(r"\byes\b", txt, re.I))
 
 
@@ -102,7 +151,7 @@ _LOCOMO_ANSWER = (
 
 def answer(dataset: str, ctx: str, q: str, date: str = "") -> tuple[str, int]:
     p = (_LOCOMO_ANSWER if dataset == "locomo" else _LME_ANSWER).format(ctx=ctx, q=q, date=date)
-    return chat(p)
+    return chat(p, max_tokens=256 if dataset == "locomo" else 512)
 
 
 # ---------------- generic run loop ----------------
@@ -141,7 +190,7 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                 hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
             answer_ms = int((time.time() - a0) * 1000)
             j0 = time.time()
-            ok = judge(it["question"], str(it["answer"]), hyp)
+            ok = judge(dataset, it, hyp)
             judge_ms = int((time.time() - j0) * 1000)
             rec.update({
                 "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),

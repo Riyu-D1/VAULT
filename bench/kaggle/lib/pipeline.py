@@ -75,7 +75,8 @@ def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int
 def _items_lme() -> list[dict]:
     data = json.loads((DATA_DIR / "longmemeval_s_cleaned.json").read_text())
     return [{
-        "qid": it["question_id"], "type": it["question_type"],
+        "qid": it["question_id"],
+        "type": it["question_type"] + ("/abs" if it["question_id"].endswith("_abs") else ""),
         "question": it["question"], "answer": it["answer"],
         "question_date": it["question_date"], "sessions": it["haystack_sessions"],
     } for it in data]
