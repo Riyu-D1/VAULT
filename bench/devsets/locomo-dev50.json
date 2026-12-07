@@ -1,0 +1,313 @@
+{
+  "name": "locomo-dev50",
+  "version": 1,
+  "seed": "vault-locomo-dev50-v1",
+  "allocation": {
+    "1": 9,
+    "2": 10,
+    "3": 4,
+    "4": 27
+  },
+  "questions": [
+    {
+      "qid": "conv-41#135",
+      "sample_id": "conv-41",
+      "qa_index": 135,
+      "category": 4
+    },
+    {
+      "qid": "conv-43#176",
+      "sample_id": "conv-43",
+      "qa_index": 176,
+      "category": 4
+    },
+    {
+      "qid": "conv-43#148",
+      "sample_id": "conv-43",
+      "qa_index": 148,
+      "category": 4
+    },
+    {
+      "qid": "conv-50#102",
+      "sample_id": "conv-50",
+      "qa_index": 102,
+      "category": 4
+    },
+    {
+      "qid": "conv-50#123",
+      "sample_id": "conv-50",
+      "qa_index": 123,
+      "category": 4
+    },
+    {
+      "qid": "conv-42#66",
+      "sample_id": "conv-42",
+      "qa_index": 66,
+      "category": 3
+    },
+    {
+      "qid": "conv-50#153",
+      "sample_id": "conv-50",
+      "qa_index": 153,
+      "category": 4
+    },
+    {
+      "qid": "conv-47#51",
+      "sample_id": "conv-47",
+      "qa_index": 51,
+      "category": 1
+    },
+    {
+      "qid": "conv-48#141",
+      "sample_id": "conv-48",
+      "qa_index": 141,
+      "category": 4
+    },
+    {
+      "qid": "conv-49#86",
+      "sample_id": "conv-49",
+      "qa_index": 86,
+      "category": 4
+    },
+    {
+      "qid": "conv-44#37",
+      "sample_id": "conv-44",
+      "qa_index": 37,
+      "category": 2
+    },
+    {
+      "qid": "conv-48#116",
+      "sample_id": "conv-48",
+      "qa_index": 116,
+      "category": 4
+    },
+    {
+      "qid": "conv-42#106",
+      "sample_id": "conv-42",
+      "qa_index": 106,
+      "category": 4
+    },
+    {
+      "qid": "conv-47#30",
+      "sample_id": "conv-47",
+      "qa_index": 30,
+      "category": 3
+    },
+    {
+      "qid": "conv-26#51",
+      "sample_id": "conv-26",
+      "qa_index": 51,
+      "category": 1
+    },
+    {
+      "qid": "conv-43#58",
+      "sample_id": "conv-43",
+      "qa_index": 58,
+      "category": 2
+    },
+    {
+      "qid": "conv-49#11",
+      "sample_id": "conv-49",
+      "qa_index": 11,
+      "category": 1
+    },
+    {
+      "qid": "conv-48#38",
+      "sample_id": "conv-48",
+      "qa_index": 38,
+      "category": 2
+    },
+    {
+      "qid": "conv-49#38",
+      "sample_id": "conv-49",
+      "qa_index": 38,
+      "category": 3
+    },
+    {
+      "qid": "conv-48#78",
+      "sample_id": "conv-48",
+      "qa_index": 78,
+      "category": 2
+    },
+    {
+      "qid": "conv-26#87",
+      "sample_id": "conv-26",
+      "qa_index": 87,
+      "category": 4
+    },
+    {
+      "qid": "conv-41#47",
+      "sample_id": "conv-41",
+      "qa_index": 47,
+      "category": 1
+    },
+    {
+      "qid": "conv-48#100",
+      "sample_id": "conv-48",
+      "qa_index": 100,
+      "category": 4
+    },
+    {
+      "qid": "conv-26#111",
+      "sample_id": "conv-26",
+      "qa_index": 111,
+      "category": 4
+    },
+    {
+      "qid": "conv-48#153",
+      "sample_id": "conv-48",
+      "qa_index": 153,
+      "category": 4
+    },
+    {
+      "qid": "conv-44#60",
+      "sample_id": "conv-44",
+      "qa_index": 60,
+      "category": 1
+    },
+    {
+      "qid": "conv-43#128",
+      "sample_id": "conv-43",
+      "qa_index": 128,
+      "category": 4
+    },
+    {
+      "qid": "conv-42#167",
+      "sample_id": "conv-42",
+      "qa_index": 167,
+      "category": 4
+    },
+    {
+      "qid": "conv-48#32",
+      "sample_id": "conv-48",
+      "qa_index": 32,
+      "category": 2
+    },
+    {
+      "qid": "conv-41#64",
+      "sample_id": "conv-41",
+      "qa_index": 64,
+      "category": 3
+    },
+    {
+      "qid": "conv-42#110",
+      "sample_id": "conv-42",
+      "qa_index": 110,
+      "category": 4
+    },
+    {
+      "qid": "conv-47#80",
+      "sample_id": "conv-47",
+      "qa_index": 80,
+      "category": 4
+    },
+    {
+      "qid": "conv-48#15",
+      "sample_id": "conv-48",
+      "qa_index": 15,
+      "category": 4
+    },
+    {
+      "qid": "conv-41#54",
+      "sample_id": "conv-41",
+      "qa_index": 54,
+      "category": 2
+    },
+    {
+      "qid": "conv-41#44",
+      "sample_id": "conv-41",
+      "qa_index": 44,
+      "category": 1
+    },
+    {
+      "qid": "conv-41#87",
+      "sample_id": "conv-41",
+      "qa_index": 87,
+      "category": 4
+    },
+    {
+      "qid": "conv-44#2",
+      "sample_id": "conv-44",
+      "qa_index": 2,
+      "category": 1
+    },
+    {
+      "qid": "conv-41#46",
+      "sample_id": "conv-41",
+      "qa_index": 46,
+      "category": 2
+    },
+    {
+      "qid": "conv-30#61",
+      "sample_id": "conv-30",
+      "qa_index": 61,
+      "category": 4
+    },
+    {
+      "qid": "conv-43#119",
+      "sample_id": "conv-43",
+      "qa_index": 119,
+      "category": 4
+    },
+    {
+      "qid": "conv-48#87",
+      "sample_id": "conv-48",
+      "qa_index": 87,
+      "category": 1
+    },
+    {
+      "qid": "conv-49#85",
+      "sample_id": "conv-49",
+      "qa_index": 85,
+      "category": 4
+    },
+    {
+      "qid": "conv-49#44",
+      "sample_id": "conv-49",
+      "qa_index": 44,
+      "category": 1
+    },
+    {
+      "qid": "conv-42#154",
+      "sample_id": "conv-42",
+      "qa_index": 154,
+      "category": 4
+    },
+    {
+      "qid": "conv-47#63",
+      "sample_id": "conv-47",
+      "qa_index": 63,
+      "category": 2
+    },
+    {
+      "qid": "conv-26#72",
+      "sample_id": "conv-26",
+      "qa_index": 72,
+      "category": 2
+    },
+    {
+      "qid": "conv-49#118",
+      "sample_id": "conv-49",
+      "qa_index": 118,
+      "category": 4
+    },
+    {
+      "qid": "conv-49#75",
+      "sample_id": "conv-49",
+      "qa_index": 75,
+      "category": 2
+    },
+    {
+      "qid": "conv-44#93",
+      "sample_id": "conv-44",
+      "qa_index": 93,
+      "category": 4
+    },
+    {
+      "qid": "conv-48#137",
+      "sample_id": "conv-48",
+      "qa_index": 137,
+      "category": 4
+    }
+  ]
+}

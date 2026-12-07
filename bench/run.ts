@@ -27,6 +27,7 @@ import {
 } from "./lib/judge.js";
 import { ollamaChat, countTokens } from "./lib/llm.js";
 import { SYSTEMS, type CtxResult } from "./lib/systems.js";
+import { loadLmeDev100Ids, loadLocomoDev50Ids } from "./lib/devsubsets.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 // BENCH_WORK_DIR / BENCH_OUT_DIR redirect scratch vaults + results so a cloned
@@ -46,6 +47,7 @@ const { values: args } = parseArgs({
     limit: { type: "string" },
     // --subset N: first N questions (stride 1) — quick smoke runs on Kaggle/CI.
     subset: { type: "string" },
+    dev: { type: "boolean", default: false },
     concurrency: { type: "string", default: "1" },
     resume: { type: "boolean", default: true },
     tag: { type: "string" },
@@ -142,7 +144,9 @@ function lmeContextText(item: LmeItem, mode: "full" | "oracle"): string {
 async function runLme() {
   const data = loadLongMemEval(args.dataset === "lme_oracle" ? "oracle" : "s");
   const done = doneIds();
-  const items = data.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
+  const devIds = args.dev ? loadLmeDev100Ids() : null;
+  const source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
   const todo = items.filter((it) => !done.has(it.question_id));
   console.log(`[${runName}] ${todo.length} questions to run (of ${items.length} selected)`);
   const system = SYSTEMS[args.system!];
@@ -293,9 +297,11 @@ async function runLocomo() {
   let remaining = limit;
   for (const conv of convs) {
     if (remaining <= 0) break;
+    const devIds = args.dev ? loadLocomoDev50Ids() : null;
     const qas = conv.qa
       .map((qa, idx) => ({ qa, idx }))
       .filter(({ qa }) => qa.category >= 1 && qa.category <= 4)
+      .filter(({ qa, idx }) => !devIds || devIds.has(`${conv.sample_id}#${idx}`))
       .filter((_, i) => (i + offset) % stride === 0)
       .slice(0, remaining);
     remaining -= qas.length;
