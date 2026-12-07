@@ -24,6 +24,7 @@ export interface RecallOptions {
   maxHits?: number; // hard output cap independent of token budget (default 12)
   since?: string; // explicit ISO date range override (beats query parsing)
   until?: string;
+  pathPrefix?: string; // restrict retrieval to a vault folder (memory banks, projects)
 }
 
 export interface Hit {
@@ -610,6 +611,15 @@ export async function fusedQuery(
     title: titleCandidates(db, analysis, Math.floor(k / 2)),
     facts: factCandidates(db, analysis, k),
   };
+  if (opts.pathPrefix) {
+    const ids = new Set<number>();
+    for (const ranks of Object.values(channels)) for (const id of ranks.keys()) ids.add(id);
+    if (ids.size) {
+      const rows = db.db.prepare(`SELECT id,path FROM chunks WHERE id IN (${[...ids].map(() => "?").join(",")})`).all(...ids) as { id: number; path: string }[];
+      const allowed = new Set(rows.filter((r) => r.path.startsWith(opts.pathPrefix!)).map((r) => r.id));
+      for (const ranks of Object.values(channels)) for (const id of [...ranks.keys()]) if (!allowed.has(id)) ranks.delete(id);
+    }
+  }
   return { hits: await packHits(db, query, channels, analysis, opts), temporal: analysis.temporal };
 }
 
@@ -628,7 +638,7 @@ export async function recall(
     : Math.min(300, Math.floor(totalBudget * 0.12));
   const digest = process.env.ENGRAM_MEMORY_DIGEST === "0"
     ? { text: "", tokens: 0, n: 0 }
-    : memoryDigest(db, question, analysis, digestBudget);
+    : memoryDigest(db, question, analysis, digestBudget, opts.pathPrefix);
   const evidenceBudget = Math.max(128, totalBudget - digest.tokens);
   const { hits } = await fusedQuery(db, question, { ...opts, budgetTokens: evidenceBudget });
   const lines: string[] = [];

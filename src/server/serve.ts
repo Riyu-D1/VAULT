@@ -28,6 +28,10 @@ import {
   newFromTemplate,
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
+import { listFacts, memoryStats, entityProfile, remember } from "../core/memory.js";
+import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, setBankPolicy, listConflicts, factHistory } from "../core/agentMemory.js";
+import { unlinkedMentions, autoLinkSuggestions, applyAutoLink, queryProperties, createCanvas, exportVault } from "../core/obsidian.js";
+import { initHistory, snapshot, fileHistory, fileAtRevision, restoreFile } from "../core/history.js";
 
 export function createApp(idx: VaultIndexer) {
   const app = new Hono();
@@ -139,6 +143,80 @@ export function createApp(idx: VaultIndexer) {
     const { path } = await c.req.json();
     return c.json(newFromTemplate(idx, cfg, String(path ?? ""), c.req.param("name")));
   });
+  // ---------- memory banks / agent memory ----------
+  app.post("/api/memory/retain", async (c) => {
+    const b = await c.req.json();
+    try { return c.json(retainMemory(idx, b)); } catch (e) { return c.json({ error: String((e as Error).message) }, 403); }
+  });
+  app.post("/api/memory/recall", async (c) => {
+    const b = await c.req.json();
+    try { return c.json(await recallMemory(idx, String(b.bank ?? "default"), String(b.question ?? ""), b)); } catch (e) { return c.json({ error: String((e as Error).message) }, 403); }
+  });
+  app.post("/api/memory/reflect", async (c) => {
+    const b = await c.req.json();
+    try { return c.json(reflectMemory(idx, String(b.bank ?? "default"), b)); } catch (e) { return c.json({ error: String((e as Error).message) }, 403); }
+  });
+  app.get("/api/memory/banks", (c) => c.json(listMemoryBanks(idx)));
+  app.post("/api/memory/banks/:bank/policy", async (c) => {
+    const policy = await c.req.json();
+    return c.json(setBankPolicy(idx, c.req.param("bank"), policy));
+  });
+  app.get("/api/memory/facts", (c) => c.json(listFacts(idx.db, { entity: c.req.query("entity"), status: c.req.query("status"), limit: Number(c.req.query("limit") || 100) })));
+  app.get("/api/memory/stats", (c) => c.json(memoryStats(idx.db)));
+  app.get("/api/memory/entity/:entity", (c) => c.json(entityProfile(idx.db, c.req.param("entity"))));
+  app.post("/api/memory/remember", async (c) => {
+    const { content, date } = await c.req.json();
+    return c.json(remember(idx, String(content ?? ""), date));
+  });
+  app.get("/api/memory/conflicts", (c) => c.json(listConflicts(idx, c.req.query("bank"))));
+  app.get("/api/memory/history/:id", (c) => c.json(factHistory(idx, Number(c.req.param("id")))));
+
+  // ---------- Obsidian-compatible knowledge features ----------
+  app.get("/api/notes/*/unlinked", (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/unlinked$/, ""));
+    return c.json(unlinkedMentions(idx.db, path));
+  });
+  app.get("/api/notes/*/autolink", (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/autolink$/, ""));
+    return c.json(autoLinkSuggestions(idx.db, path));
+  });
+  app.post("/api/notes/*/autolink", async (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/autolink$/, ""));
+    const s = await c.req.json();
+    return c.json({ applied: applyAutoLink(idx, { ...s, sourcePath: path }) });
+  });
+  app.post("/api/query", async (c) => c.json(queryProperties(idx.db, await c.req.json())));
+  app.post("/api/canvas", async (c) => {
+    const b = await c.req.json();
+    return c.json(createCanvas(idx, String(b.path ?? "canvas"), String(b.title ?? "Canvas"), Array.isArray(b.notes) ? b.notes.map(String) : []));
+  });
+  app.get("/api/assets", (c) => c.json(idx.db.db.prepare("SELECT * FROM assets ORDER BY path").all()));
+  app.post("/api/export", (c) => {
+    try { return c.json(exportVault(idx)); } catch (e) { return c.json({ error: String((e as Error).message) }, 500); }
+  });
+
+  // ---------- git-backed history / undo ----------
+  app.post("/api/history/init", (c) => c.json(initHistory(idx)));
+  app.post("/api/history/snapshot", async (c) => {
+    const b = await c.req.json().catch(() => ({}));
+    return c.json(snapshot(idx, b.path, b.message));
+  });
+  app.get("/api/history/*", (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/history\//, ""));
+    return c.json(fileHistory(idx, path));
+  });
+  app.get("/api/history/*/:sha", (c) => {
+    const parts = decodeURIComponent(c.req.path.replace(/^\/api\/history\//, ""));
+    const sha = c.req.param("sha");
+    const path = parts.replace(new RegExp(`/${sha}$`), "");
+    const text = fileAtRevision(idx, path, sha);
+    return text === null ? c.json({ error: "not found" }, 404) : c.json({ path, sha, content: text });
+  });
+  app.post("/api/history/restore", async (c) => {
+    const b = await c.req.json();
+    try { return c.json(restoreFile(idx, String(b.path ?? ""), String(b.sha ?? ""))); } catch (e) { return c.json({ error: String((e as Error).message) }, 400); }
+  });
+
   app.get("/api/stats", (c) => c.json(idx.db.stats()));
 
   app.post("/api/reindex", async (c) => {

@@ -52,7 +52,8 @@ export function memoryDigest(
   db: EngramDB,
   question: string,
   analysis: QueryAnalysis,
-  budgetTokens: number
+  budgetTokens: number,
+  pathPrefix?: string
 ): { text: string; tokens: number; n: number } {
   if (budgetTokens < 120) return { text: "", tokens: 0, n: 0 };
   let rows: FactDigestRow[] = [];
@@ -68,6 +69,7 @@ export function memoryDigest(
   } catch {
     return { text: "", tokens: 0, n: 0 };
   }
+  if (pathPrefix) rows = rows.filter((r) => r.path.startsWith(pathPrefix));
   if (!rows.length) return { text: "", tokens: 0, n: 0 };
   const scored = rows
     .map((r) => ({ r, score: factDigestScore(r, analysis) }))

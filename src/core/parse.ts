@@ -39,6 +39,11 @@ export interface ParsedFact {
   eventStart?: string;
   eventEnd?: string;
   temporalKind?: string;
+  bank?: string;
+  agent?: string;
+  sourceType?: string;
+  sourceRef?: string;
+  writtenAt?: string;
   confidence: number;
   importance: number;
   source: string;
@@ -260,6 +265,23 @@ function cleanObject(s: string): string {
     .slice(0, 140);
 }
 
+function provenanceFromText(text: string): Partial<Pick<ParsedFact, "bank" | "agent" | "sourceType" | "sourceRef" | "writtenAt">> {
+  const m = text.match(/<!--\s*provenance:([^>]*?)\s*-->/i);
+  if (!m) return {};
+  const out: Record<string, string> = {};
+  for (const part of m[1].split(/[\s;]+/)) {
+    const kv = part.match(/^([A-Za-z_][\w-]*)=(.*)$/);
+    if (kv) out[kv[1].toLowerCase()] = decodeURIComponent(kv[2]);
+  }
+  return {
+    bank: out.bank,
+    agent: out.agent,
+    sourceType: out.source_type ?? out.sourcetype,
+    sourceRef: out.source_ref ?? out.sourceref,
+    writtenAt: out.written_at ?? out.writtenat,
+  };
+}
+
 function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
   const facts: ParsedFact[] = [];
   const push = (
@@ -290,6 +312,7 @@ function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
       eventStart: temporal.start,
       eventEnd: temporal.end,
       temporalKind: temporal.kind,
+      ...provenanceFromText(piece.text),
       confidence: confidence + (nowish ? 0.08 : 0) + (temporal.kind === "exact" ? 0.04 : 0),
       importance,
       source: piece.speaker,

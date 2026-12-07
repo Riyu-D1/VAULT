@@ -15,6 +15,11 @@ export interface MemoryFact {
   confidence: number;
   importance: number;
   source: string;
+  bank?: string;
+  agent?: string;
+  sourceType?: string;
+  sourceRef?: string;
+  writtenAt?: string;
 }
 
 export function listFacts(
@@ -26,7 +31,7 @@ export function listFacts(
   const entity = opts.entity?.toLowerCase();
   const rows = db.db
     .prepare(
-      `SELECT f.rowid id,c.path,f.text,f.date,f.subject,f.predicate,f.object,f.status,f.confidence,f.importance,f.source
+      `SELECT f.rowid id,c.path,f.text,f.date,f.subject,f.predicate,f.object,f.status,f.confidence,f.importance,f.source,f.bank,f.agent,f.source_type sourceType,f.source_ref sourceRef,f.written_at writtenAt
        FROM facts f JOIN chunks c ON c.id=f.chunk_id
        ORDER BY f.date DESC, f.importance DESC LIMIT ?`
     )
