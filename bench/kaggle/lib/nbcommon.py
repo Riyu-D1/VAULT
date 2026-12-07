@@ -34,7 +34,7 @@ for d in (RESULTS_DIR, DATA_DIR, WORK_DIR):
 REPO_URL = os.environ.get("ENGRAM_REPO", "https://github.com/Riyu-D1/VAULT.git")
 COMMIT = os.environ.get("ENGRAM_COMMIT", "main")
 
-LLM_MODEL = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+LLM_MODEL = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-32B-Instruct-AWQ")
 EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "nomic-ai/nomic-embed-text-v1.5")
 LLM_PORT = int(os.environ.get("BENCH_LLM_PORT", "8000"))
 EMBED_PORT = int(os.environ.get("BENCH_EMBED_PORT", "8001"))

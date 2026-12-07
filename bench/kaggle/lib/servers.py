@@ -76,10 +76,10 @@ def start_llm(model: str = LLM_MODEL, port: int = LLM_PORT, backend: str = "auto
             cmd = [
                 sys.executable, "-m", "vllm.entrypoints.openai.api_server",
                 "--model", model, "--port", str(port),
-                "--max-model-len", os.environ.get("BENCH_MAX_CTX", "32768"),
+                "--max-model-len", os.environ.get("BENCH_MAX_CTX", "8192" if "32B" in model else "32768"),
                 "--gpu-memory-utilization", gpu_mem,
                 "--tensor-parallel-size", str(tp),
-                "--max-num-seqs", os.environ.get("BENCH_VLLM_MAX_NUM_SEQS", "8" if is_t4 else "32"),
+                "--max-num-seqs", os.environ.get("BENCH_VLLM_MAX_NUM_SEQS", "2" if "32B" in model else ("8" if is_t4 else "32")),
                 "--disable-log-requests",
             ]
             if any(("T4" in g or "P100" in g) for g in gpus):
@@ -89,6 +89,18 @@ def start_llm(model: str = LLM_MODEL, port: int = LLM_PORT, backend: str = "auto
                 print(f"vLLM serving {model} on :{port} (tensor_parallel={tp})")
                 return proc
             proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except Exception:
+                proc.kill()
+            # A 32B AWQ pair is the preferred quality point on 2xT4, but Kaggle
+            # GPU memory varies enough that we must not burn the whole run when
+            # profiling or fragmentation makes it impossible. Fall back once to
+            # a 14B AWQ single-GPU model before considering llama.cpp.
+            if backend == "auto" and "32B" in model:
+                fallback = os.environ.get("BENCH_LLM_FALLBACK_MODEL", "Qwen/Qwen2.5-14B-Instruct-AWQ")
+                print(f"vLLM could not fit/start {model}; falling back to {fallback}")
+                return start_llm(fallback, port, backend)
             if backend == "vllm":
                 raise RuntimeError("vLLM failed to become ready; see logs/vllm.log")
         except ImportError:

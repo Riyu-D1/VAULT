@@ -33,7 +33,7 @@ TS_SYSTEMS = {"engram", "engram-bm25", "engram-vec", "naive-rag", "naive-fts",
               "fullctx", "oracle", "hindsight"}
 PY_SYSTEMS = {"mem0", "basic-memory", "hindsight-py", "graphiti"}
 PY_PACKAGES = {"mem0": "mem0ai", "basic-memory": "basic-memory",
-               "hindsight-py": "hindsight-api", "graphiti": "graphiti-core"}
+               "hindsight-py": "hindsight-all hindsight-client", "graphiti": "graphiti-core"}
 DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
                    "basic-memory", "hindsight-py", "graphiti"]
 

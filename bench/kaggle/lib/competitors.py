@@ -399,56 +399,72 @@ class BasicMemoryAdapter:
 
 
 class HindsightAdapter:
-    """Hindsight REST service (pip install hindsight-api).
-
-    Starts `hindsight-api` pointed at the local LLM via env vars, then stores
-    each session as memories and queries them. SKIPs if the service won't
-    come up (it needs Postgres/pgvector — not always available on Kaggle)."""
-
-    PORT = 9100
+    """Current embedded Hindsight server (`hindsight-all`), using pg0 rather
+    than the obsolete external-Postgres `hindsight-api` entrypoint. Extraction,
+    consolidation, answering, and judging all use the benchmark's local
+    OpenAI-compatible model endpoint; no hosted API key is needed."""
 
     def __init__(self):
-        self._proc = subprocess.Popen(
-            ["python", "-m", "hindsight_api"],
-            env={**os.environ,
-                 "HINDSIGHT_API_LLM_PROVIDER": "openai",
-                 "HINDSIGHT_API_LLM_BASE_URL": LLM_BASE_URL,
-                 "HINDSIGHT_API_LLM_MODEL": LLM_MODEL,
-                 "HINDSIGHT_API_PORT": str(self.PORT)},
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        import urllib.request as u
-        for _ in range(120):
-            try:
-                if u.urlopen(f"http://localhost:{self.PORT}/health", timeout=2).status == 200:
-                    return
-            except Exception:
-                time.sleep(2)
-        self._proc.terminate()
-        raise RuntimeError("hindsight-api did not become ready (needs Postgres/pgvector)")
-
-    def _post(self, path: str, body: dict) -> dict:
-        req = urllib.request.Request(
-            f"http://localhost:{self.PORT}{path}", data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"})
-        return json.loads(urllib.request.urlopen(req, timeout=120).read())
+        try:
+            from hindsight import start_server
+            from hindsight_client import HindsightClient
+        except ImportError as e:
+            raise RuntimeError("hindsight-all/hindsight-client not installed") from e
+        self._server = start_server(
+            db_url=os.environ.get("HINDSIGHT_DB_URL", "pg0"),
+            llm_provider="openai",
+            llm_api_key=os.environ.get("BENCH_LLM_API_KEY", "local"),
+            llm_model=LLM_MODEL,
+            llm_base_url=LLM_BASE_URL,
+            timeout=float(os.environ.get("HINDSIGHT_START_TIMEOUT", "180")),
+        )
+        self._client = HindsightClient(base_url=self._server.url)
+        self._bank = "default"
 
     def reset(self, qid):
-        self._bank = qid.replace("-", "_")
+        self._bank = "b_" + re.sub(r"[^A-Za-z0-9_]", "_", qid)[:48]
 
     def ingest(self, it):
-        for sess in it.get("sessions", []):
-            self._post("/memories", {"bank_id": self._bank, "items": [
-                {"content": f"{t['role']}: {t['content']}"} for t in sess]})
+        items = []
+        sessions = it.get("sessions", [])
+        dates = it.get("dates", [])
+        for si, sess in enumerate(sessions):
+            body = "\n\n".join(f"{t['role']}: {t['content']}" for t in sess)
+            if not body.strip():
+                continue
+            items.append({
+                "content": body,
+                "timestamp": dates[si] if si < len(dates) else None,
+                "context": "conversation session",
+                "document_id": f"{self._bank}_s{si}",
+            })
+        if items:
+            self._client.retain_batch(bank_id=self._bank, items=items, retain_async=False)
 
     def context(self, question, budget):
-        r = self._post("/memories/retain", {"bank_id": self._bank, "query": question})
-        items = r.get("memories", r.get("results", []))
+        response = self._client.recall(
+            bank_id=self._bank,
+            query=question,
+            max_tokens=max(256, int(budget)),
+            budget=os.environ.get("HINDSIGHT_RECALL_BUDGET", "mid"),
+            include_entities=True,
+            include_chunks=True,
+            max_chunk_tokens=max(512, int(budget * 0.45)),
+        )
         ctx, n = [], 0
-        for m in items:
-            t = m.get("content", "") if isinstance(m, dict) else str(m)
-            if t and n + tok(t) <= budget:
-                ctx.append(t); n += tok(t)
+        for result in getattr(response, "results", []) or []:
+            t = getattr(result, "text", "") or str(result)
+            cost = tok(t)
+            if t and n + cost <= budget:
+                ctx.append(t)
+                n += cost
         return "\n".join(ctx), len(ctx)
+
+    def close(self):
+        try:
+            self._server.stop()
+        except Exception:
+            pass
 
 
 class GraphitiAdapter:
