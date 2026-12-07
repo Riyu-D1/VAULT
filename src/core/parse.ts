@@ -1,5 +1,6 @@
 import matter from "gray-matter";
 import { encode } from "gpt-tokenizer";
+import { resolveTemporalMention } from "./timeparse.js";
 
 export interface ParsedLink {
   target: string; // note name/path as written (no # or ^ suffix)
@@ -34,6 +35,10 @@ export interface ParsedFact {
   object: string;
   validFrom?: string;
   validTo?: string;
+  mentionDate?: string;
+  eventStart?: string;
+  eventEnd?: string;
+  temporalKind?: string;
   confidence: number;
   importance: number;
   source: string;
@@ -267,13 +272,9 @@ function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
   ) => {
     const obj = cleanObject(object);
     if (!obj || obj.length < 2) return;
-    const iso = piece.text.match(ISO_DATE_RE)?.[1];
-    const month = new RegExp(MONTH_DATE_RE.source).exec(piece.text);
-    let date = iso ?? fallbackDate ?? "";
-    if (!iso && month) {
-      const mo = MONTHS[month[1].toLowerCase()];
-      if (mo) date = parseDateish(+month[3], mo, +month[2]);
-    }
+    const mentionDate = fallbackDate ?? "";
+    const temporal = resolveTemporalMention(piece.text, mentionDate);
+    const date = temporal.start ?? mentionDate;
     if (!date) return;
     const usedTo = /\b(used to|no longer|not anymore|previously|before)\b/i.test(piece.text);
     const nowish = /\b(now|currently|these days|recently|today)\b/i.test(piece.text);
@@ -283,9 +284,13 @@ function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
       subject,
       predicate,
       object: obj,
-      validFrom: usedTo ? undefined : date,
-      validTo: usedTo ? date : undefined,
-      confidence: confidence + (nowish ? 0.08 : 0),
+      validFrom: usedTo ? undefined : (temporal.start ?? date),
+      validTo: usedTo ? date : (temporal.end && temporal.end !== temporal.start ? temporal.end : undefined),
+      mentionDate,
+      eventStart: temporal.start,
+      eventEnd: temporal.end,
+      temporalKind: temporal.kind,
+      confidence: confidence + (nowish ? 0.08 : 0) + (temporal.kind === "exact" ? 0.04 : 0),
       importance,
       source: piece.speaker,
     });
@@ -316,12 +321,35 @@ function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
       if ((m = t.match(/\bi\s+(adopted|started(?:\s+taking)?|attended|watched|went to|completed|joined|had|scheduled)\s+([^.;!?]{2,140})/i))) {
         push(piece, m[1].toLowerCase().replace(/\s+/g, "_"), m[2], 0.74, 0.68);
       }
+      if ((m = t.match(/\bi\s+(?:just\s+)?(?:got|bought|purchased|received|picked up|acquired)\s+([^.;!?]{2,150})/i))) {
+        push(piece, "acquired", m[1], 0.82, 0.76);
+      }
+      if ((m = t.match(/\b(?:a|an)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)[- ](day|week|month)s?\s+([^.;!?]{2,100}?(?:trip|vacation|ride|hike|stay|retreat|project|course|camp|camping)[^.;!?]{0,80})/i))) {
+        push(piece, "duration_event", `${m[1]} ${m[2]} ${m[3]}`, 0.86, 0.84);
+      }
+      if ((m = t.match(/\bi\s+(?:just\s+)?(?:got back|came back|returned)\s+from\s+([^.;!?]{2,150})/i))) {
+        push(piece, "returned_from", m[1], 0.82, 0.76);
+      }
+      if ((m = t.match(/\bi\s+(went|traveled|drove|flew|hiked|camped|stayed|moved|ran|walked)\s+([^.;!?]{2,150})/i))) {
+        push(piece, m[1].toLowerCase(), m[2], 0.76, 0.7);
+      }
+      if ((m = t.match(/\b(?:doctor(?:'s)?|dentist(?:'s)?|therapy|medical)?\s*appointment\s+(?:is|was|at|on)\s+([^.;!?]{1,100})/i))) {
+        push(piece, "appointment", m[1], 0.82, 0.78);
+      }
+      if ((m = t.match(/\bi\s+(?:didn't|did not|couldn't|could not)?\s*(?:get|go|went)?\s*to bed\s+(?:until|at)?\s*([^.;!?]{1,80})/i))) {
+        push(piece, "bedtime", m[1], 0.78, 0.72);
+      }
     }
-    // Preserve dated statements as lower-confidence episodic facts even when
-    // no semantic pattern fires. This keeps temporal evidence retrievable.
+    // Preserve first-person episodic statements even when no semantic pattern
+    // fires. Temporal/numeric/user-action mentions are the evidence needed for
+    // multi-session aggregation, so they outrank generic assistant mentions.
     if (ISO_DATE_RE.test(t) || MONTH_DATE_RE.test(t) || fallbackDate) {
       const already = facts.some((f) => f.text === t.slice(0, 500));
-      if (!already) push(piece, "mentioned", t.slice(0, 180), 0.42, 0.36, piece.speaker === "assistant" ? "assistant" : "user");
+      const firstPerson = /\b(i|me|my|mine|we|our)\b/i.test(t);
+      const explicitTime = resolveTemporalMention(t, fallbackDate).kind !== "none";
+      const numericOrClock = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(t);
+      const importance = firstPerson ? (explicitTime || numericOrClock ? 0.56 : 0.44) : 0.34;
+      if (!already) push(piece, firstPerson ? "event_mention" : "mentioned", t.slice(0, 180), firstPerson ? 0.56 : 0.4, importance, piece.speaker === "assistant" ? "assistant" : "user");
     }
   }
   const seen = new Set<string>();

@@ -80,3 +80,29 @@ describe("chunking", () => {
     for (const c of chunks) expect(c.tokens).toBeLessThan(1100);
   });
 });
+
+describe("temporal fact extraction", () => {
+  it("resolves relative event dates against the session date", () => {
+    const note = parseNote(
+      "sessions/2023-05-24_s001.md",
+      `---\ndate: 2023-05-24\n---\n# Session\n\n**user**: I had a doctor's appointment at 10 AM last Thursday. I went to bed at 2 AM last Wednesday.\n`
+    );
+    const appt = note.facts.find((f) => f.predicate === "appointment");
+    const bed = note.facts.find((f) => f.predicate === "bedtime");
+    expect(appt?.eventStart).toBe("2023-05-18");
+    expect(appt?.mentionDate).toBe("2023-05-24");
+    expect(bed?.eventStart).toBe("2023-05-17");
+  });
+
+  it("stores coarse periods as spans", () => {
+    const note = parseNote(
+      "sessions/2023-04-29_s001.md",
+      `---\ndate: 2023-04-29\n---\n# Session\n\n**user**: We had a 7-day family road trip there in February. I bought two plants last month.\n`
+    );
+    const trip = note.facts.find((f) => f.predicate === "duration_event");
+    expect(trip?.eventStart).toBe("2023-02-01");
+    expect(trip?.eventEnd).toBe("2023-02-28");
+    expect(trip?.temporalKind).toBe("period");
+    expect(note.facts.some((f) => f.predicate === "acquired")).toBe(true);
+  });
+});

@@ -3,7 +3,7 @@ import * as sqliteVec from "sqlite-vec";
 import { mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export interface FileRow {
   path: string;
@@ -35,6 +35,7 @@ export class EngramDB {
   constructor(public engramDir: string) {
     mkdirSync(engramDir, { recursive: true });
     this.db = new Database(join(engramDir, "index.db"));
+    this.db.pragma("foreign_keys = ON");
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("synchronous = NORMAL");
     sqliteVec.load(this.db);
@@ -107,6 +108,10 @@ export class EngramDB {
         object TEXT NOT NULL DEFAULT '',
         valid_from TEXT,
         valid_to TEXT,
+        mention_date TEXT,
+        event_start TEXT,
+        event_end TEXT,
+        temporal_kind TEXT NOT NULL DEFAULT 'none',
         status TEXT NOT NULL DEFAULT 'active',
         confidence REAL NOT NULL DEFAULT 0.6,
         importance REAL NOT NULL DEFAULT 0.5,
@@ -129,6 +134,31 @@ export class EngramDB {
         UNIQUE(subject,predicate)
       );
       CREATE INDEX IF NOT EXISTS idx_observations_key ON observations(subject,predicate,status);
+      CREATE TABLE IF NOT EXISTS relations(
+        id INTEGER PRIMARY KEY,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        object TEXT NOT NULL,
+        fact_id INTEGER,
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        valid_from TEXT,
+        valid_to TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        confidence REAL NOT NULL DEFAULT 0.6,
+        UNIQUE(subject,predicate,object,chunk_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_relations_subj ON relations(subject,predicate,status);
+      CREATE INDEX IF NOT EXISTS idx_relations_obj ON relations(object);
+      CREATE TABLE IF NOT EXISTS entity_edges(
+        entity_a TEXT NOT NULL,
+        entity_b TEXT NOT NULL,
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        weight REAL NOT NULL DEFAULT 1,
+        edge_type TEXT NOT NULL DEFAULT 'cooccurs',
+        PRIMARY KEY(entity_a,entity_b,chunk_id,edge_type)
+      );
+      CREATE INDEX IF NOT EXISTS idx_entity_edges_a ON entity_edges(entity_a);
+      CREATE INDEX IF NOT EXISTS idx_entity_edges_b ON entity_edges(entity_b);
       CREATE TABLE IF NOT EXISTS summaries(
         scope TEXT NOT NULL,
         path TEXT NOT NULL,
@@ -137,6 +167,7 @@ export class EngramDB {
       );
     `);
     this.migrateV2();
+    this.migrateV3();
     this.db
       .prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)")
       .run(String(SCHEMA_VERSION));
@@ -158,6 +189,45 @@ export class EngramDB {
     add("source", "source TEXT NOT NULL DEFAULT 'note'");
     add("supersedes", "supersedes INTEGER");
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_facts_key ON facts(subject,predicate,status)`);
+  }
+
+  private migrateV3() {
+    const cols = (this.db.prepare("PRAGMA table_info(facts)").all() as { name: string }[]).map((c) => c.name);
+    const add = (name: string, ddl: string) => {
+      if (!cols.includes(name)) this.db.exec(`ALTER TABLE facts ADD COLUMN ${ddl}`);
+    };
+    add("mention_date", "mention_date TEXT");
+    add("event_start", "event_start TEXT");
+    add("event_end", "event_end TEXT");
+    add("temporal_kind", "temporal_kind TEXT NOT NULL DEFAULT 'none'");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS relations(
+        id INTEGER PRIMARY KEY,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        object TEXT NOT NULL,
+        fact_id INTEGER,
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        valid_from TEXT,
+        valid_to TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        confidence REAL NOT NULL DEFAULT 0.6,
+        UNIQUE(subject,predicate,object,chunk_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_relations_subj ON relations(subject,predicate,status);
+      CREATE INDEX IF NOT EXISTS idx_relations_obj ON relations(object);
+      CREATE TABLE IF NOT EXISTS entity_edges(
+        entity_a TEXT NOT NULL,
+        entity_b TEXT NOT NULL,
+        chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+        weight REAL NOT NULL DEFAULT 1,
+        edge_type TEXT NOT NULL DEFAULT 'cooccurs',
+        PRIMARY KEY(entity_a,entity_b,chunk_id,edge_type)
+      );
+      CREATE INDEX IF NOT EXISTS idx_entity_edges_a ON entity_edges(entity_a);
+      CREATE INDEX IF NOT EXISTS idx_entity_edges_b ON entity_edges(entity_b);
+      CREATE INDEX IF NOT EXISTS idx_facts_event ON facts(event_start,event_end);
+    `);
   }
 
   clearFileData(path: string) {
