@@ -17,6 +17,7 @@ hindsight-py, graphiti — each best-effort, recorded SKIPPED on failure.
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -114,7 +115,7 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
                        subset: int | None) -> None:
     pkg = PY_PACKAGES.get(name)
     if pkg:
-        cmd = [sys.executable, "-m", "pip", "install", "-q", pkg]
+        cmd = [sys.executable, "-m", "pip", "install", "-q", *shlex.split(pkg)]
         print(f"$ {' '.join(cmd)}")
         subprocess.run(cmd, check=False)
     import competitors

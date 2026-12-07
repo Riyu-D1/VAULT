@@ -434,7 +434,7 @@ class HindsightAdapter:
                 continue
             items.append({
                 "content": body,
-                "timestamp": dates[si] if si < len(dates) else None,
+                "timestamp": (dates[si] if si < len(dates) else (sess[0].get("date") if sess and isinstance(sess[0], dict) else None)),
                 "context": "conversation session",
                 "document_id": f"{self._bank}_s{si}",
             })
