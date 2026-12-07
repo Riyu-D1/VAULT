@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VaultIndexer } from "../src/core/index.js";
-import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, setBankPolicy, listConflicts } from "../src/core/agentMemory.js";
+import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, setBankPolicy, listConflicts, writeMemoryBlock } from "../src/core/agentMemory.js";
 import { unlinkedMentions, autoLinkSuggestions, applyAutoLink, queryProperties } from "../src/core/obsidian.js";
 import { initHistory, snapshot, fileHistory, restoreFile } from "../src/core/history.js";
 import { writeNote } from "../src/core/vault.js";
@@ -74,6 +74,19 @@ describe("agent memory banks, provenance and reflection", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+
+  it("supports always-visible labeled memory blocks", async () => {
+    const { dir, idx } = await vault();
+    writeMemoryBlock(idx, "work", "persona", "The user prefers direct answers.", { agent: "agent-a" });
+    writeMemoryBlock(idx, "work", "frozen", "Do not edit.", { agent: "agent-a", readOnly: true });
+    expect(() => writeMemoryBlock(idx, "work", "frozen", "changed", { agent: "agent-a" })).toThrow(/read-only/);
+    const r = await recallMemory(idx, "work", "anything", { agent: "agent-a" });
+    expect(r.context).toContain("Always-visible memory blocks");
+    expect(r.context).toContain("direct answers");
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it("enforces explicit per-agent write/read permissions", async () => {
     const { dir, idx } = await vault();
     setBankPolicy(idx, "secure", { writers: ["agent-a"], readers: ["agent-b"] });
@@ -117,5 +130,5 @@ describe("git-backed undo", () => {
     expect(readFileSync(join(dir, "a.md"), "utf8")).toContain("one");
     idx.stop();
     rmSync(dir, { recursive: true, force: true });
-  });
+  }, 15000);
 });

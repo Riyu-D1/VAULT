@@ -39,6 +39,7 @@ export interface Hit {
   dates: string[];
   tokens: number; // snippet tokens actually emitted
   confidence?: "strong" | "moderate" | "weak";
+  why?: string;
 }
 
 // Backwards-compatible wrapper for callers of the pre-query-analysis API.
@@ -530,6 +531,7 @@ ${p.rep.text}`));
       dates: dateList(chunk),
       tokens: t,
       confidence: p.heuristic > 0.48 ? "strong" : p.heuristic > 0.24 ? "moderate" : "weak",
+      why: `matched via ${p.channels.join("+")}; terms: ${analysis.rareTerms.filter((term) => snippet.toLowerCase().includes(term)).slice(0, 6).join(", ") || "semantic/contextual"}${chunk.dates ? `; date ${dateList(chunk)[0]}` : ""}`,
     });
     return true;
   };

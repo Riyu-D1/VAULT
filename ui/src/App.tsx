@@ -118,7 +118,8 @@ function SearchPanel({ onOpen }: { onOpen: (p: string) => void }) {
         <div key={i} className="hit" onClick={() => onOpen(h.path)}>
           <div className="hit-path">{h.path}{h.heading ? ` › ${h.heading.split(" > ").pop()}` : ""}</div>
           <div className="hit-snip">{h.snippet.replace(/\n+/g, " ").slice(0, 140)}</div>
-          <div className="hit-meta">{h.channels.join("+")}{h.dates[0] ? ` · ${h.dates[0]}` : ""}</div>
+          <div className="hit-meta" title={h.why}>{h.channels.join("+")}{h.dates[0] ? ` · ${h.dates[0]}` : ""}</div>
+          {h.why && <div className="hit-meta">why: {h.why}</div>}
         </div>
       ))}
     </div>
@@ -166,6 +167,14 @@ function MemoryPanel({ onOpen }: { onOpen: (p: string) => void }) {
         setDraft("");
         load();
       }}>Remember</button>
+      <button className="new-note" onClick={async () => {
+        try {
+          const r = await api.exportVault();
+          alert(`Exported vault to ${r.path}`);
+        } catch {
+          alert("Export failed");
+        }
+      }}>Export vault</button>
       <input className="filter" placeholder="Filter by entity or object…" value={entity} onChange={(e) => setEntity(e.target.value)} />
       <div className="memory-tabs">
         {[["active","Active"],["superseded","Superseded"],["","All"]].map(([v,label]) => (
@@ -177,6 +186,7 @@ function MemoryPanel({ onOpen }: { onOpen: (p: string) => void }) {
           <div className="memory-fact-main">{f.predicate.replace(/^favorite:/, "favorite ").replace(/_/g, " ")} <b>{f.object}</b></div>
           <div className="hit-snip">{f.text}</div>
           <div className="hit-meta">{f.date} · {f.status} · {Math.round(f.confidence*100)}% · {f.path}</div>
+          {(f.bank || f.agent) && <div className="hit-meta">written by {f.agent || "human"} in {f.bank || "vault"}{f.sourceType ? ` · ${f.sourceType}` : ""}{f.writtenAt ? ` · ${f.writtenAt}` : ""}</div>}
         </div>
       ))}
       {!facts.length && <div className="hint">No matching memories yet.</div>}

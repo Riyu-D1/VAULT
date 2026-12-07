@@ -29,7 +29,7 @@ import {
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
 import { listFacts, memoryStats, entityProfile, remember } from "../core/memory.js";
-import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, setBankPolicy, listConflicts, factHistory } from "../core/agentMemory.js";
+import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, setBankPolicy, listConflicts, factHistory, writeMemoryBlock, listMemoryBlocks } from "../core/agentMemory.js";
 import { unlinkedMentions, autoLinkSuggestions, applyAutoLink, queryProperties, createCanvas, exportVault } from "../core/obsidian.js";
 import { initHistory, snapshot, fileHistory, fileAtRevision, restoreFile } from "../core/history.js";
 
@@ -85,8 +85,24 @@ export function createApp(idx: VaultIndexer) {
         score: +h.score.toFixed(4),
         channels: h.channels,
         snippet: h.snippet,
+        why: h.why,
       }))
     );
+  });
+
+  // ---------- note-derived intelligence (registered before wildcard note reads) ----------
+  app.get("/api/notes/*/unlinked", (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/unlinked$/, ""));
+    return c.json(unlinkedMentions(idx.db, path));
+  });
+  app.get("/api/notes/*/autolink", (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/autolink$/, ""));
+    return c.json(autoLinkSuggestions(idx.db, path));
+  });
+  app.post("/api/notes/*/autolink", async (c) => {
+    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/autolink$/, ""));
+    const s = await c.req.json();
+    return c.json({ applied: applyAutoLink(idx, { ...s, sourcePath: path }) });
   });
 
   // ---------- notes ----------
@@ -157,6 +173,12 @@ export function createApp(idx: VaultIndexer) {
     try { return c.json(reflectMemory(idx, String(b.bank ?? "default"), b)); } catch (e) { return c.json({ error: String((e as Error).message) }, 403); }
   });
   app.get("/api/memory/banks", (c) => c.json(listMemoryBanks(idx)));
+  app.post("/api/memory/banks/:bank/blocks/:label", async (c) => {
+    const b = await c.req.json();
+    try { return c.json(writeMemoryBlock(idx, c.req.param("bank"), c.req.param("label"), String(b.value ?? b.content ?? ""), b)); } catch (e) { return c.json({ error: String((e as Error).message) }, 403); }
+  });
+  app.get("/api/memory/banks/:bank/blocks", (c) => c.json(listMemoryBlocks(idx, c.req.param("bank"))));
+
   app.post("/api/memory/banks/:bank/policy", async (c) => {
     const policy = await c.req.json();
     return c.json(setBankPolicy(idx, c.req.param("bank"), policy));
@@ -172,19 +194,6 @@ export function createApp(idx: VaultIndexer) {
   app.get("/api/memory/history/:id", (c) => c.json(factHistory(idx, Number(c.req.param("id")))));
 
   // ---------- Obsidian-compatible knowledge features ----------
-  app.get("/api/notes/*/unlinked", (c) => {
-    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/unlinked$/, ""));
-    return c.json(unlinkedMentions(idx.db, path));
-  });
-  app.get("/api/notes/*/autolink", (c) => {
-    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/autolink$/, ""));
-    return c.json(autoLinkSuggestions(idx.db, path));
-  });
-  app.post("/api/notes/*/autolink", async (c) => {
-    const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/autolink$/, ""));
-    const s = await c.req.json();
-    return c.json({ applied: applyAutoLink(idx, { ...s, sourcePath: path }) });
-  });
   app.post("/api/query", async (c) => c.json(queryProperties(idx.db, await c.req.json())));
   app.post("/api/canvas", async (c) => {
     const b = await c.req.json();

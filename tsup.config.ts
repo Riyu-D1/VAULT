@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: { cli: "src/cli/main.ts" },
+  entry: { cli: "src/cli/main.ts", sdk: "src/sdk/client.ts" },
   format: ["esm"],
   target: "node20",
   platform: "node",

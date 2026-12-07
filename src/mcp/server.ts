@@ -19,7 +19,7 @@ import {
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
 import { remember, listFacts, memoryStats, entityProfile } from "../core/memory.js";
-import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, listConflicts } from "../core/agentMemory.js";
+import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, listConflicts, writeMemoryBlock, listMemoryBlocks } from "../core/agentMemory.js";
 import { unlinkedMentions, autoLinkSuggestions, queryProperties } from "../core/obsidian.js";
 import { fileHistory, restoreFile, snapshot } from "../core/history.js";
 
@@ -230,6 +230,21 @@ export function createMcpServer(idx: VaultIndexer): McpServer {
       inputSchema: { bank: z.string(), topic: z.string().optional(), agent: z.string().optional(), persist: z.boolean().default(false) },
     },
     async ({ bank, topic, agent, persist }) => json(reflectMemory(idx, bank, { topic, agent, persist }))
+  );
+
+  srv.registerTool(
+    "write_memory_block",
+    {
+      description: "Create or update a Letta-style always-visible labeled memory block in a bank.",
+      inputSchema: { bank: z.string(), label: z.string(), value: z.string(), agent: z.string().optional(), description: z.string().optional(), read_only: z.boolean().optional() },
+    },
+    async ({ bank, label, value, agent, description, read_only }) => json(writeMemoryBlock(idx, bank, label, value, { agent, description, readOnly: read_only }))
+  );
+
+  srv.registerTool(
+    "memory_blocks",
+    { description: "List always-visible labeled memory blocks in a bank.", inputSchema: { bank: z.string() } },
+    async ({ bank }) => json(listMemoryBlocks(idx, bank))
   );
 
   srv.registerTool(

@@ -90,7 +90,11 @@ export async function recallMemory(
     maxHits: opts.maxHits,
     pathPrefix,
   });
-  return { ...r, bank: id, pathPrefix };
+  const blocks = listMemoryBlocks(idx, id);
+  const blockText = blocks.length
+    ? `### Always-visible memory blocks\n\n${blocks.map((b) => `**${b.label}**\n${b.content.trim()}`).join("\n\n")}`
+    : "";
+  return { ...r, context: blockText ? `${blockText}\n\n${r.context}` : r.context, blocks: blocks.map((b) => ({ label: b.label, path: b.path })), bank: id, pathPrefix };
 }
 
 export function listMemoryBanks(idx: VaultIndexer): MemoryBankInfo[] {
@@ -129,6 +133,36 @@ export function listConflicts(idx: VaultIndexer, bank?: string) {
 
 export function factHistory(idx: VaultIndexer, factId: number) {
   return idx.db.db.prepare("SELECT * FROM fact_history WHERE fact_id=? ORDER BY changed_at,id").all(factId);
+}
+
+export function writeMemoryBlock(
+  idx: VaultIndexer,
+  bank: string,
+  label: string,
+  value: string,
+  opts: { agent?: string; description?: string; readOnly?: boolean } = {}
+) {
+  const cfg = loadConfig(idx.vaultRoot);
+  const id = cleanBankId(bank);
+  authorizeBank(cfg, id, opts.agent || "anonymous", "write");
+  const cleanLabel = label.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!cleanLabel) throw new Error("memory block label is empty");
+  const rel = `${bankPath(cfg, id)}blocks/${cleanLabel}.md`;
+  const existing = existsSync(join(idx.vaultRoot, rel)) ? readFileSync(join(idx.vaultRoot, rel), "utf8") : "";
+  if (/^readonly:\s*true\s*$/m.test(existing)) throw new Error(`memory block '${cleanLabel}' is read-only`);
+  writeNote(idx, rel, `---\nlabel: ${cleanLabel}\nbank: ${id}\ntype: memory-block\nreadonly: ${opts.readOnly ? "true" : "false"}\ndescription: ${JSON.stringify(opts.description || "")}\n---\n\n${value.trim()}\n`);
+  return { bank: id, label: cleanLabel, path: rel, chars: value.length };
+}
+
+export function listMemoryBlocks(idx: VaultIndexer, bank: string) {
+  const cfg = loadConfig(idx.vaultRoot);
+  const id = cleanBankId(bank);
+  const dir = join(idx.vaultRoot, bankPath(cfg, id), "blocks");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.endsWith(".md")).sort().map((f) => {
+    const text = readFileSync(join(dir, f), "utf8");
+    return { label: f.replace(/\.md$/, ""), path: `${bankPath(cfg, id)}blocks/${f}`, content: text.replace(/^---[\s\S]*?---\s*/, "") };
+  });
 }
 
 /** Deterministic reflection: consolidate state, surface open contradictions,

@@ -117,14 +117,35 @@ export function listTemplates(vaultRoot: string, cfg: VaultConfig): string[] {
 
 function loadTemplate(vaultRoot: string, cfg: VaultConfig, name: string): string | null {
   const p = join(vaultRoot, cfg.templatesFolder, `${name}.md`);
-  return existsSync(p) ? readFileSync(p, "utf8") : null;
+  if (existsSync(p)) return readFileSync(p, "utf8");
+  const legacy = join(vaultRoot, ".engram/templates", `${name}.md`);
+  return existsSync(legacy) ? readFileSync(legacy, "utf8") : null;
 }
 
+function formatDatePattern(pattern: string, now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return pattern
+    .replace(/YYYY/g, String(now.getFullYear()))
+    .replace(/MM/g, pad(now.getMonth() + 1))
+    .replace(/DD/g, pad(now.getDate()))
+    .replace(/HH/g, pad(now.getHours()))
+    .replace(/mm/g, pad(now.getMinutes()));
+}
+
+/** Obsidian-compatible core template substitution: {{title}}, {{date}},
+ * {{time}}, and formatted forms such as {{date:YYYY-MM-DD}}. Unknown variables
+ * are preserved rather than silently deleted. */
 export function renderTemplate(
   tpl: string,
   vars: Record<string, string>
 ): string {
-  return tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`);
+  const now = new Date();
+  return tpl.replace(/\{\{(\w+)(?::([^{}]+))?\}\}/g, (_, k, fmt) => {
+    if (fmt && (k === "date" || k === "time")) return formatDatePattern(fmt, now);
+    if (k === "date" && !vars.date) return formatDatePattern("YYYY-MM-DD", now);
+    if (k === "time" && !vars.time) return formatDatePattern("HH:mm", now);
+    return vars[k] ?? `{{${k}${fmt ? `:${fmt}` : ""}}}`;
+  });
 }
 
 export function newFromTemplate(
