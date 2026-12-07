@@ -552,6 +552,76 @@ function Preview({ content, onOpen }: { content: string; onOpen: (p: string) => 
   );
 }
 
+// ---------------- canvas ----------------
+
+interface CanvasNode {
+  id?: string;
+  type?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  text?: string;
+  file?: string;
+  label?: string;
+}
+
+/** Minimal visual .canvas editor: nodes are positioned, draggable, editable,
+ * and saved back to the exact Obsidian-compatible JSON source file. */
+function CanvasEditor({ content, onChange, onOpen }: { content: string; onChange: (text: string) => void; onOpen: (p: string) => void }) {
+  const drag = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const canvas = useMemo(() => {
+    try { return JSON.parse(content) as { nodes?: CanvasNode[]; edges?: { fromNode?: string; toNode?: string }[] }; }
+    catch { return { nodes: [], edges: [] }; }
+  }, [content]);
+  const nodes = canvas.nodes ?? [];
+  const write = (next: CanvasNode[]) => onChange(JSON.stringify({ ...canvas, nodes: next }, null, 2));
+  const update = (id: string, patch: Partial<CanvasNode>) => write(nodes.map((n) => (n.id ?? "") === id ? { ...n, ...patch } : n));
+  useEffect(() => {
+    const move = (e: MouseEvent) => {
+      if (!drag.current) return;
+      const n = nodes.find((x) => (x.id ?? "") === drag.current!.id);
+      if (!n) return;
+      update(drag.current.id, { x: Math.round(e.clientX - drag.current.dx), y: Math.round(e.clientY - drag.current.dy) });
+    };
+    const up = () => { drag.current = null; };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+    return () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+  }, [nodes, content]); // eslint-disable-line react-hooks/exhaustive-deps
+  const byId = new Map(nodes.map((n) => [n.id ?? "", n]));
+  return (
+    <div className="canvas-editor">
+      <svg className="canvas-edges">
+        {(canvas.edges ?? []).map((e, i) => {
+          const a = byId.get(e.fromNode ?? ""), b = byId.get(e.toNode ?? "");
+          if (!a || !b) return null;
+          return <line key={i} x1={(a.x ?? 0) + (a.width ?? 180) / 2} y1={(a.y ?? 0) + (a.height ?? 80) / 2} x2={(b.x ?? 0) + (b.width ?? 180) / 2} y2={(b.y ?? 0) + (b.height ?? 80) / 2} />;
+        })}
+      </svg>
+      {nodes.map((n, i) => {
+        const id = n.id ?? `node-${i}`;
+        return (
+          <div key={id} className={`canvas-node ${n.type ?? "text"}`} style={{ left: n.x ?? 0, top: n.y ?? 0, width: n.width ?? 220, minHeight: n.height ?? 90 }}
+            onMouseDown={(e) => {
+              const el = e.currentTarget.getBoundingClientRect();
+              drag.current = { id, dx: e.clientX - (n.x ?? 0), dy: e.clientY - (n.y ?? 0) };
+              if ((e.target as HTMLElement).tagName !== "TEXTAREA") e.preventDefault();
+              void el;
+            }}>
+            {n.type === "file" && n.file ? (
+              <button className="canvas-file" onClick={() => onOpen(n.file!)}>{base(n.file)}</button>
+            ) : (
+              <textarea value={n.text ?? n.label ?? ""} onChange={(e) => update(id, n.text !== undefined ? { text: e.target.value } : { label: e.target.value })} />
+            )}
+          </div>
+        );
+      })}
+      {!nodes.length && <div className="hint">Empty or invalid canvas JSON</div>}
+    </div>
+  );
+}
+
 // ---------------- main ----------------
 
 function Main() {
@@ -563,7 +633,7 @@ function Main() {
   }, [dispatch]);
 
   const open = useCallback(async (path: string) => {
-    const p = path.endsWith(".md") ? path : `${path}.md`;
+    const p = /\.[A-Za-z0-9][A-Za-z0-9_-]*$/.test(path) ? path : `${path}.md`;
     try {
       const n = await api.note(p);
       dispatch({ type: "open", path: p, content: n.content });
@@ -643,6 +713,9 @@ function Main() {
               <button onClick={() => dispatch({ type: "togglePreview" })}>{state.preview ? "Hide preview" : "Preview"}</button>
               <button onClick={save}>Save ⌘S</button>
             </div>
+            {state.current.endsWith(".canvas") ? (
+              <CanvasEditor content={state.content} onChange={(t) => dispatch({ type: "edit", content: t })} onOpen={open} />
+            ) : (
             <div className="editor-wrap">
               <div className="editor-col" style={{ width: state.preview ? "50%" : "100%" }}>
                 <Editor initial={state.content} notes={state.notes} dark={state.theme === "dark"}
@@ -650,6 +723,7 @@ function Main() {
               </div>
               {state.preview && <div className="editor-col"><Preview content={state.content} onOpen={open} /></div>}
             </div>
+            )}
           </>
         ) : (
           <div className="welcome">

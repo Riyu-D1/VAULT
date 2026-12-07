@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VaultIndexer } from "../src/core/index.js";
@@ -27,6 +27,17 @@ describe("Obsidian-compatible no-lock-in vault", () => {
     expect(idx.db.getFile("board.canvas")).toBeTruthy();
     expect((idx.db.db.prepare("SELECT count(*) c FROM assets WHERE path='attachments/scan.pdf'").get() as {c:number}).c).toBe(1);
     expect(readFileSync(join(dir, "board.canvas"), "utf8")).toContain('"nodes"');
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+
+  it("round-trips .canvas and non-markdown resource paths without adding .md or frontmatter", async () => {
+    const { dir, idx } = await vault();
+    const canvas = JSON.stringify({ nodes: [], edges: [] });
+    writeNote(idx, "board.canvas", canvas);
+    expect(readFileSync(join(dir, "board.canvas"), "utf8")).toBe(canvas);
+    expect(existsSync(join(dir, "board.canvas.md"))).toBe(false);
     idx.stop();
     rmSync(dir, { recursive: true, force: true });
   });

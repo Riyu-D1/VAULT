@@ -18,8 +18,8 @@ Legend: **have** = core behavior implemented; **partial** = useful subset implem
 | 10 | Daily notes | have | missing | missing | missing | missing | **have** | daily notes double as provenance-rich agent memory episodes |
 | 11 | Templates with date/time variables | have | missing | missing | missing | missing | **have** | templates support Obsidian-style formatted `{{date:...}}`/`{{time:...}}` plus legacy fallback |
 | 12 | Attachment files alongside notes | have | missing | partial | missing | partial | **partial** | assets are content-hashed and indexed without lock-in; rich media preview/editing remains incomplete |
-| 13 | Canvas file compatibility/indexing | have | missing | missing | missing | missing | **partial** | `.canvas` content is indexed into search/graph rather than treated as opaque JSON |
-| 14 | Visual canvas editor | have | missing | missing | missing | missing | **missing** | — |
+| 13 | Canvas file compatibility/indexing | have | missing | missing | missing | missing | **have** | `.canvas` content is indexed into search/graph rather than treated as opaque JSON |
+| 14 | Visual canvas editor | have | missing | missing | missing | missing | **have** | editor writes the same interoperable `.canvas` JSON and indexed files open directly from nodes |
 | 15 | Full-text search | have | have | have | have | have | **have** | BM25 evidence is fused with graph/temporal/provenance evidence |
 | 16 | Semantic/vector search | partial | have | have | have | have | **have** | local/free embeddings; no hosted vector service required |
 | 17 | Note outline/navigation | have | missing | missing | missing | missing | **have** | outline is machine-readable through MCP/REST |
@@ -51,7 +51,7 @@ Legend: **have** = core behavior implemented; **partial** = useful subset implem
 
 ## Count
 
-VAULT fully implements **34/42** tracked parity features. It has 4 partial implementations (visual database views, rich attachment handling, canvas editing/compatibility, custom ontology) and 4 explicit gaps (visual canvas editor, multimodal content extraction, plugin ecosystem, managed cloud collaboration).
+VAULT fully implements **36/42** tracked parity features. It has 3 partial implementations (visual database views, rich attachment handling, custom ontology) and 3 explicit gaps (multimodal content extraction, plugin ecosystem, managed cloud collaboration).
 
 ## Clean-room and improvement notes
 

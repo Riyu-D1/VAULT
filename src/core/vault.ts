@@ -12,7 +12,11 @@ export function safeJoin(vaultRoot: string, rel: string): string | null {
 }
 
 export function notePath(vaultRoot: string, rel: string): string | null {
-  const clean = rel.replace(/^\/+/, "").replace(/\.md$/i, "") + ".md";
+  let clean = rel.replace(/^\/+/, "");
+  // Notes may be addressed without an extension for convenience, but real
+  // Obsidian resources (.canvas, .base, attachments) must round-trip byte-for-
+  // byte under their original filenames rather than gaining a bogus .md suffix.
+  if (!/\.[A-Za-z0-9][A-Za-z0-9_-]*$/.test(clean)) clean = clean.replace(/\.md$/i, "") + ".md";
   return safeJoin(vaultRoot, clean);
 }
 
@@ -31,8 +35,9 @@ export function writeNote(
   if (!p) return { error: "path escapes vault" };
   mkdirSync(dirname(p), { recursive: true });
   const had = existsSync(p);
+  const isMarkdown = /\.md$/i.test(p);
   const fmMatch = content.match(/^---\n([\s\S]*?)\n---\n?/);
-  const body = fmMatch ? content : `---\ncreated: ${today()}\n---\n\n${content}`;
+  const body = !isMarkdown || fmMatch ? content : `---\ncreated: ${today()}\n---\n\n${content}`;
   writeFileSync(p, body);
   idx.indexFile(p);
   idx.queueEmbed();
