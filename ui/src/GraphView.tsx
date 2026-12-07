@@ -1,9 +1,19 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Graph as CosmosGraph } from "@cosmos.gl/graph";
 import { CalendarClock, Crosshair, Expand, Eye, Network, Search, ZoomIn } from "lucide-react";
 import type { GraphData, GraphNode } from "./types";
 import { Badge, Button, EmptyState, Panel } from "./components";
 import { baseName, clamp, dateOrdinal, hashString, hexToRgba } from "./utils";
+const BrainGraph = lazy(() => import("./BrainGraph").then((m) => ({ default: m.BrainGraph })));
+
+function supportsWebGL() {
+  try {
+    const canvas = document.createElement("canvas");
+    return !!(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+  } catch {
+    return false;
+  }
+}
 
 export interface GraphCanvasHandle {
   zoomTo: (path: string) => void;
@@ -20,7 +30,8 @@ interface CanvasProps {
   onOpen: (path: string) => void;
 }
 
-const palette = ["#8B5CF6", "#22D3EE", "#34D399", "#FBBF24", "#FB7185", "#60A5FA", "#F472B6", "#A3E635"];
+const paletteLight = ["#8e8e93", "#0a84ff", "#5e5ce6", "#32ade6", "#6c6c70", "#306dff", "#9a9aa0", "#bf5af2"];
+const paletteDark = ["#98989d", "#64d2ff", "#7d7aff", "#66d4cf", "#a0a0a5", "#6e9cff", "#c8c8cd", "#da8fff"];
 
 function clusterOf(path: string) {
   return path.includes("/") ? path.split("/")[0] : "Vault";
@@ -56,18 +67,18 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
         fitViewPadding: 0.18,
         hoveredPointCursor: "pointer",
         renderHoveredPointRing: true,
-        hoveredPointRingColor: dark ? "#E9D5FF" : "#6D28D9",
-        focusedPointRingColor: dark ? "#22D3EE" : "#7C3AED",
+        hoveredPointRingColor: dark ? "#8e8e93" : "#6c6c70",
+        focusedPointRingColor: dark ? "#409cff" : "#007aff",
         pointDefaultStrokeWidth: 1,
         pointDefaultStrokeColor: "auto",
         pointStrokeContrast: 0.08,
-        linkDefaultColor: dark ? [0.52, 0.58, 0.72, 0.3] : [0.35, 0.38, 0.5, 0.34],
+        linkDefaultColor: dark ? [0.55, 0.56, 0.6, 0.3] : [0.42, 0.43, 0.47, 0.32],
         linkDefaultWidth: 1.15,
         linkOpacity: 0.9,
         simulationGravity: 0.025,
         simulationRepulsion: 2.4,
         simulationLinkSpring: 0.72,
-        simulationLinkDistance: 78,
+        simulationLinkDistance: 92,
         simulationFriction: 0.82,
         simulationCluster: 0.08,
         simulationCollision: true,
@@ -133,9 +144,10 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
       positions[i * 2 + 1] = 2048 + Math.sin(angle) * radius;
       const clusterIndex = Math.max(0, clusterNames.indexOf(clusterOf(n.id)));
       clusters.push(clusterIndex);
-      const rgba = hexToRgba(palette[clusterIndex % palette.length], selected === n.id ? 1 : 0.88);
+      const palette = dark ? paletteDark : paletteLight;
+      const rgba = hexToRgba(palette[clusterIndex % palette.length], selected === n.id ? 0.95 : 0.78);
       colors.set(rgba, i * 4);
-      sizes[i] = 6 + Math.min(18, (degrees.get(n.id) ?? 0) * 2.1) + (selected === n.id ? 4 : 0);
+      sizes[i] = 4.5 + Math.min(12, (degrees.get(n.id) ?? 0) * 1.45) + (selected === n.id ? 2.5 : 0);
     });
     const flatLinks: number[] = [];
     const linkColors: number[] = [];
@@ -145,9 +157,9 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
       const b = indices.get(e.to);
       if (a === undefined || b === undefined) continue;
       flatLinks.push(a, b);
-      const accent = e.kind === "embed" ? hexToRgba("#22D3EE", 0.48) : hexToRgba(dark ? "#8D99C6" : "#65708E", 0.34);
+      const accent = hexToRgba(dark ? "#8f959c" : "#8e939a", e.kind === "embed" ? 0.42 : 0.3);
       linkColors.push(...accent);
-      linkWidths.push(e.kind === "embed" ? 1.9 : 1.15);
+      linkWidths.push(e.kind === "embed" ? 1.25 : 0.9);
     }
     graph.setPointPositions(positions);
     graph.setPointColors(colors);
@@ -178,6 +190,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
         const arr = graph.getPointPositionsArray();
         const w = host.clientWidth;
         const h = host.clientHeight;
+        const occupied: { x: number; y: number; w: number; h: number }[] = [];
         labels.querySelectorAll<HTMLElement>("[data-label-index]").forEach((el) => {
           const i = Number(el.dataset.labelIndex);
           const x = arr[i * 2];
@@ -187,7 +200,11 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
             return;
           }
           const [sx, sy] = graph.spaceToScreenPosition([x, y]);
-          const visible = sx > -80 && sy > -30 && sx < w + 80 && sy < h + 30;
+          const box = { x: sx + 8, y: sy - 13, w: el.offsetWidth + 8, h: el.offsetHeight + 4 };
+          const inView = sx > -80 && sy > -30 && sx < w + 80 && sy < h + 30;
+          const collides = occupied.some((b) => box.x < b.x + b.w && box.x + box.w > b.x && box.y < b.y + b.h && box.y + box.h > b.y);
+          const visible = inView && !collides;
+          if (visible) occupied.push(box);
           el.style.opacity = visible ? "" : "0";
           el.style.transform = `translate(${Math.round(sx + 10)}px, ${Math.round(sy - 12)}px)`;
         });
@@ -232,7 +249,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
   );
 });
 
-export function GraphView({ graph, dark, onOpen }: { graph: GraphData; dark: boolean; onOpen: (path: string) => void }) {
+export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: GraphData; dark: boolean; current?: string | null; pulses?: Record<string, { at: number; type: string }>; onOpen: (path: string) => void }) {
   const canvasRef = useRef<GraphCanvasHandle>(null);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -240,6 +257,7 @@ export function GraphView({ graph, dark, onOpen }: { graph: GraphData; dark: boo
   const [depth, setDepth] = useState(1);
   const [hideOrphans, setHideOrphans] = useState(false);
   const [cluster, setCluster] = useState<string>("all");
+  const [mode, setMode] = useState<"neural" | "local">("neural");
 
   const clusters = useMemo(() => [...new Set(graph.nodes.map((n) => clusterOf(n.id)))].sort(), [graph.nodes]);
   const dateRange = useMemo(() => {
@@ -309,6 +327,23 @@ export function GraphView({ graph, dark, onOpen }: { graph: GraphData; dark: boo
     return filtered.nodes.filter((n) => n.title.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)).slice(0, 6);
   }, [filtered.nodes, query]);
 
+  const localFiltered = useMemo(() => {
+    const center = current && graph.nodes.some((n) => n.id === current) ? current : selected;
+    if (!center) return filtered;
+    const keep = new Set([center]);
+    for (const e of graph.edges) {
+      if (e.from === center) keep.add(e.to);
+      if (e.to === center) keep.add(e.from);
+    }
+    const allowed = new Set(filtered.nodes.map((n) => n.id));
+    const nodes = filtered.nodes.filter((n) => keep.has(n.id) && allowed.has(n.id));
+    const nodeSet = new Set(nodes.map((n) => n.id));
+    return { nodes, edges: filtered.edges.filter((e) => nodeSet.has(e.from) && nodeSet.has(e.to)) };
+  }, [current, selected, filtered, graph.nodes, graph.edges]);
+
+  const displayed = mode === "local" ? localFiltered : filtered;
+  const webglAvailable = useMemo(() => supportsWebGL(), []);
+
   const selectedNode = graph.nodes.find((n) => n.id === selected) ?? null;
   const isoForOrdinal = (ord: number) => new Date(ord * 86400000).toISOString().slice(0, 10);
 
@@ -332,8 +367,12 @@ export function GraphView({ graph, dark, onOpen }: { graph: GraphData; dark: boo
           <p>Clusters, time, focus, and evidence in one spatial view.</p>
         </div>
         <div className="header-actions">
-          <Button variant="subtle" onClick={() => canvasRef.current?.fit()}><Expand size={15} /> Fit</Button>
-          <Button variant={focus ? "primary" : "subtle"} disabled={!selected} onClick={() => setFocus(!focus)}><Crosshair size={15} /> Focus</Button>
+          <div className="segmented-control" role="tablist" aria-label="Graph mode">
+            <button className={mode === "neural" ? "on" : ""} onClick={() => setMode("neural")}>Neural</button>
+            <button className={mode === "local" ? "on" : ""} onClick={() => setMode("local")}>Local</button>
+          </div>
+          <Button variant="subtle" onClick={() => mode === "neural" ? undefined : canvasRef.current?.fit()}><Expand size={15} /> Fit</Button>
+          <Button variant={focus ? "primary" : "subtle"} disabled={!selected || mode === "neural"} onClick={() => setFocus(!focus)}><Crosshair size={15} /> Focus</Button>
         </div>
       </div>
 
@@ -369,17 +408,30 @@ export function GraphView({ graph, dark, onOpen }: { graph: GraphData; dark: boo
       </div>
 
       <div className="graph-stage">
-        <GraphCanvas
-          ref={canvasRef}
-          nodes={filtered.nodes}
-          edges={filtered.edges}
-          selected={selected}
-          focusIds={focusIds}
-          dark={dark}
-          onSelect={setSelected}
-          onOpen={onOpen}
-        />
-        <Panel className="graph-details">
+        {mode === "neural" && webglAvailable ? (
+          <Suspense fallback={<div className="graph-settling">Loading neural graph…</div>}>
+            <BrainGraph
+              graph={displayed}
+              dark={dark}
+              selected={selected}
+              pulses={pulses ?? {}}
+              onSelect={setSelected}
+              onOpen={onOpen}
+            />
+          </Suspense>
+        ) : (
+          <GraphCanvas
+            ref={canvasRef}
+            nodes={displayed.nodes}
+            edges={displayed.edges}
+            selected={selected}
+            focusIds={mode === "local" ? new Set(displayed.nodes.map((n) => n.id)) : focusIds}
+            dark={dark}
+            onSelect={setSelected}
+            onOpen={onOpen}
+          />
+        )}
+        <Panel className={`graph-details ${selectedNode ? "is-open" : "is-empty"}`}>
           {selectedNode ? (
             <>
               <div className="eyebrow"><Eye size={13} /> selected memory</div>
@@ -415,7 +467,7 @@ export function GraphView({ graph, dark, onOpen }: { graph: GraphData; dark: boo
           />
           <div className="time-scale"><span>{isoForOrdinal(dateRange.min)}</span><span>{isoForOrdinal(dateRange.max)}</span></div>
         </div>
-        <div className="graph-count panel">{filtered.nodes.length}/{graph.nodes.length} notes · {filtered.edges.length} links</div>
+        <div className="graph-count panel">{displayed.nodes.length}/{graph.nodes.length} notes · {displayed.edges.length} links</div>
       </div>
     </div>
   );

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Manager, RunEvent, State};
+#[cfg(target_os = "macos")]
+use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial};
 use walkdir::{DirEntry, WalkDir};
 
 const APP_CONFIG_FILE: &str = "vault-desktop-config.json";
@@ -316,6 +318,9 @@ fn prepare_engine_command(app: &AppHandle, vault: &str, port: u16, init_only: bo
         c.arg("serve").arg("--port").arg(port.to_string());
     }
     c.env("VAULT_DESKTOP", "1");
+    if label.starts_with("bundled engine") && std::env::var_os("ENGRAM_EMBED_BACKEND").is_none() {
+        c.env("ENGRAM_EMBED_BACKEND", "none");
+    }
     Ok((c, label))
 }
 
@@ -807,6 +812,10 @@ pub fn run() {
                         .level(log::LevelFilter::Info)
                         .build(),
                 )?;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = apply_vibrancy(&window, NSVisualEffectMaterial::Sidebar, None, Some(8.0));
             }
             let path = config_path(&app.handle())?;
             *app.state::<AppState>().config_path.lock().map_err(|e| e.to_string())? = Some(path.clone());

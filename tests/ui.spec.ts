@@ -9,8 +9,7 @@ const SHOTS = join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "shots
 test.beforeAll(() => mkdirSync(SHOTS, { recursive: true }));
 
 async function openView(page: Page, view: string, theme: "dark" | "light" = "dark") {
-  await page.addInitScript((t) => localStorage.setItem("vault-theme", t), theme);
-  await page.goto(`${BASE}/?view=${view}`);
+  await page.goto(`${BASE}/?view=${view}&theme=${theme}`);
   await expect(page.getByTestId("app-shell")).toBeVisible();
 }
 
@@ -45,7 +44,7 @@ test("command palette opens and hybrid search returns evidence", async ({ page }
 test("graph screen renders WebGL canvas, filters, focus controls, and time slider", async ({ page }) => {
   await openView(page, "graph");
   await expect(page.getByTestId("graph-screen")).toBeVisible();
-  await expect(page.locator(".cosmos-host canvas").first()).toBeVisible();
+  await expect(page.locator(".graph-stage canvas").first()).toBeVisible();
   await expect(page.locator(".time-slider")).toBeVisible();
   await expect(page.locator(".cluster-chips")).toContainText(/People|Projects|All/);
   await page.waitForTimeout(900);
@@ -55,7 +54,8 @@ test("graph screen renders WebGL canvas, filters, focus controls, and time slide
 test("graph light theme renders", async ({ page }) => {
   await openView(page, "graph", "light");
   await expect(page.locator(".app-shell.light")).toBeVisible();
-  await expect(page.locator(".cosmos-host canvas").first()).toBeVisible();
+  await page.locator(".segmented-control button", { hasText: "Local" }).click();
+  await expect(page.locator(".graph-stage canvas").first()).toBeVisible();
   await page.screenshot({ path: join(SHOTS, "test-graph-light.png") });
 });
 

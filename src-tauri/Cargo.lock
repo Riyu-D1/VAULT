@@ -3808,6 +3808,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-log",
  "walkdir",
+ "window-vibrancy",
 ]
 
 [[package]]

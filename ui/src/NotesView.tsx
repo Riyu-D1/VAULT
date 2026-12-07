@@ -12,6 +12,7 @@ const md = createRenderer();
 function FileTree({ notes, current, onOpen, onNew, onDaily }: { notes: string[]; current: string | null; onOpen: (p: string) => void; onNew: () => void; onDaily: () => void }) {
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null);
   interface Node { name: string; path?: string; children: Record<string, Node> }
   const tree = useMemo(() => {
     const root: Record<string, Node> = {};
@@ -35,7 +36,7 @@ function FileTree({ notes, current, onOpen, onNew, onDaily }: { notes: string[];
         const key = `${prefix}/${node.name}`;
         if (node.path) {
           return (
-            <button key={node.path} className={`file-row ${current === node.path ? "active" : ""}`} style={{ paddingLeft: 10 + depth * 14 }} onClick={() => onOpen(node.path!)}>
+            <button key={node.path} className={`file-row ${current === node.path ? "active" : ""}`} style={{ paddingLeft: 10 + depth * 14 }} onClick={() => onOpen(node.path!)} onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, path: node.path! }); }}>
               <FileText size={13} />
               <span>{baseName(node.path)}</span>
             </button>
@@ -67,6 +68,17 @@ function FileTree({ notes, current, onOpen, onNew, onDaily }: { notes: string[];
         <Button variant="subtle" size="sm" onClick={onDaily}><CalendarDays size={14} /> Daily</Button>
       </div>
       <div className="tree-scroll">{render(tree)}</div>
+      {menu && (
+        <div className="context-menu-backdrop" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }}>
+          <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+            <button onClick={() => { onOpen(menu.path); setMenu(null); }}>Open</button>
+            <button onClick={() => { void navigator.clipboard?.writeText(menu.path); setMenu(null); }}>Copy Path</button>
+            <div className="context-menu-separator" />
+            <button onClick={() => { onNew(); setMenu(null); }}>New Note</button>
+            <button onClick={() => { onDaily(); setMenu(null); }}>Open Today’s Daily Note</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

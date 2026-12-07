@@ -6,7 +6,8 @@ import { EditorState } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { autocompletion, startCompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
 
 interface EditorProps {
   initial: string;
@@ -16,6 +17,18 @@ interface EditorProps {
   onSave: () => void;
   onOpenNote: (path: string) => void;
 }
+
+
+const quietHighlight = HighlightStyle.define([
+  { tag: tags.heading, color: "var(--label)", fontWeight: "600" },
+  { tag: tags.link, color: "var(--accent-label)" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strong, fontWeight: "650" },
+  { tag: tags.monospace, color: "var(--secondary-label)" },
+  { tag: tags.quote, color: "var(--secondary-label)" },
+  { tag: tags.processingInstruction, color: "var(--tertiary-label)" },
+  { tag: tags.meta, color: "var(--tertiary-label)" },
+]);
 
 function wikilinkCompletion(getNotes: () => string[]) {
   return (ctx: CompletionContext): CompletionResult | null => {
@@ -90,7 +103,7 @@ export function Editor({ initial, notes, dark, onChange, onSave, onOpenNote }: E
         lineNumbers(),
         history(),
         markdown({ base: markdownLanguage }),
-        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        syntaxHighlighting(quietHighlight, { fallback: true }),
         autocompletion({ override: [wikilinkCompletion(() => notesRef.current)] }),
         placeholder("Start writing… [[ links to other notes ]]"),
         keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
@@ -98,6 +111,7 @@ export function Editor({ initial, notes, dark, onChange, onSave, onOpenNote }: E
           if (u.docChanged) handlers.current.onChange(u.state.doc.toString());
         }),
         clickHandler,
+        EditorView.lineWrapping,
         theme,
       ],
     });

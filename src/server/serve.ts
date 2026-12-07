@@ -33,6 +33,15 @@ import { entityProfile, listFacts, memoryStats, remember } from "../core/memory.
 export function createApp(idx: VaultIndexer) {
   const app = new Hono();
   const cfg = loadConfig(idx.vaultRoot);
+
+  type VaultEvent = { type: "progress" | "read" | "write" | "remember"; path?: string; at: string; [key: string]: unknown };
+  const eventClients = new Set<(event: VaultEvent) => void>();
+  const emitVaultEvent = (event: Partial<VaultEvent> & { type: VaultEvent["type"] }) => {
+    const full: VaultEvent = { ...event, at: new Date().toISOString() };
+    for (const send of eventClients) {
+      try { send(full); } catch { eventClients.delete(send); }
+    }
+  };
   // The server is local-first, but localhost is still a trust boundary: browsers
   // on the machine can otherwise coerce cross-origin requests into reading or
   // writing memory. Same-origin UI needs no CORS; explicit localhost origins are
@@ -103,19 +112,24 @@ export function createApp(idx: VaultIndexer) {
       return s ? c.json(s) : c.json({ error: "not found" }, 404);
     }
     const text = readNote(idx.vaultRoot, path);
+    if (text !== null) emitVaultEvent({ type: "read", path });
     return text === null ? c.json({ error: "not found" }, 404) : c.json({ path, content: text });
   });
 
   app.put("/api/notes/*", async (c) => {
     const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, ""));
     const { content } = await c.req.json();
-    return c.json(writeNote(idx, path, String(content ?? "")));
+    const result = writeNote(idx, path, String(content ?? ""));
+    emitVaultEvent({ type: "write", path });
+    return c.json(result);
   });
 
   app.post("/api/notes/*/append", async (c) => {
     const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/append$/, ""));
     const { content, heading } = await c.req.json();
-    return c.json(appendNote(idx, path, String(content ?? ""), heading));
+    const result = appendNote(idx, path, String(content ?? ""), heading);
+    emitVaultEvent({ type: "write", path });
+    return c.json(result);
   });
 
   // ---------- graph / entities / misc ----------
@@ -178,7 +192,9 @@ export function createApp(idx: VaultIndexer) {
     const { content, date } = await c.req.json();
     const text = String(content ?? "").trim();
     if (!text) return c.json({ error: "content is required" }, 400);
-    return c.json(remember(idx, text, date ? String(date) : undefined));
+    const result = remember(idx, text, date ? String(date) : undefined);
+    emitVaultEvent({ type: "remember", path: result.path });
+    return c.json(result);
   });
 
   app.post("/api/reindex", async (c) => {
@@ -188,14 +204,21 @@ export function createApp(idx: VaultIndexer) {
 
   // SSE: index progress
   app.get("/api/events", (c) => {
+    const encoder = new TextEncoder();
+    let clientSend: ((event: VaultEvent) => void) | null = null;
     const stream = new ReadableStream({
       start(controller) {
-        idx.onProgress = (s) => {
-          controller.enqueue(`data: ${JSON.stringify(s)}\n\n`);
+        const send = (event: VaultEvent) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
+        clientSend = send;
+        eventClients.add(send);
+        idx.onProgress = (s) => emitVaultEvent({ type: "progress", ...s });
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "progress", at: new Date().toISOString() })}\n\n`));
       },
       cancel() {
-        idx.onProgress = null;
+        if (clientSend) eventClients.delete(clientSend);
+        if (!eventClients.size) idx.onProgress = null;
       },
     });
     return new Response(stream, {

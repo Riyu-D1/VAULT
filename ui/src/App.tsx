@@ -4,6 +4,7 @@ import {
   Brain,
   Clock3,
   Command,
+  Database,
   FileText,
   Import,
   Moon,
@@ -13,9 +14,8 @@ import {
   Settings,
   Sparkles,
   Sun,
-  Vault,
 } from "lucide-react";
-import { api, setApiBase } from "./api";
+import { api, apiBase, setApiBase } from "./api";
 import { desktop, isTauri } from "./desktop";
 import {
   demoContents,
@@ -98,7 +98,7 @@ function Welcome({ onChoose, loading }: { onChoose: () => void; loading: boolean
     <div className="welcome-screen" data-testid="welcome-screen">
       <div className="welcome-orb one" /><div className="welcome-orb two" />
       <motion.div className="welcome-card" initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}>
-        <div className="brand-mark"><Vault size={30} /></div>
+        <div className="brand-mark"><Database size={27} strokeWidth={1.6} /></div>
         <div className="eyebrow">local-first agent memory</div>
         <h1>VAULT</h1>
         <p className="welcome-copy">A polished desktop memory layer for humans and agents: Markdown you own, hybrid recall you can inspect, and a graph that explains itself.</p>
@@ -118,7 +118,9 @@ export default function App() {
   const params = new URLSearchParams(window.location.search);
   const forceDemo = params.get("demo") === "1" || params.get("screenshots") === "1";
   const forceWelcome = params.get("welcome") === "1";
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("vault-theme") === "light" ? "light" : "dark"));
+  const forcedTheme = params.get("theme");
+  const [systemTheme, setSystemTheme] = useState<Theme>(() => window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  const theme: Theme = forcedTheme === "light" || forcedTheme === "dark" ? forcedTheme : systemTheme;
   const [view, setView] = useState<View>((params.get("view") as View) || "notes");
   const [notes, setNotes] = useState<string[]>(forceDemo ? demoNotes : []);
   const [graph, setGraph] = useState<GraphData>(forceDemo ? demoGraph : { nodes: [], edges: [] });
@@ -135,10 +137,15 @@ export default function App() {
   const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
   const [booting, setBooting] = useState(true);
   const [engineError, setEngineError] = useState<string | null>(null);
+  const [pulses, setPulses] = useState<Record<string, { at: number; type: string }>>({});
   const loadedEngineRef = useRef<string | null>(null);
   const saveTimer = useRef<number | null>(null);
 
   const dark = theme === "dark";
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   const applyDemo = useCallback(() => {
     setDemoMode(true);
@@ -174,8 +181,9 @@ export default function App() {
       setStats(s);
       if (ms) setMemoryStats(ms);
       setFacts(mf);
-    } catch {
-      applyDemo();
+    } catch (error) {
+      if (!isTauri()) applyDemo();
+      else setEngineError(error instanceof Error ? error.message : String(error));
     }
   }, [applyDemo, forceDemo]);
 
@@ -240,6 +248,29 @@ export default function App() {
     }, 1200);
     return () => window.clearInterval(id);
   }, [forceDemo, refreshData]);
+
+
+  useEffect(() => {
+    if (forceDemo) {
+      const demoPaths = ["Projects/Apollo.md", "People/Alice Chen.md", "Daily/2026-04-11.md"];
+      let i = 0;
+      const id = window.setInterval(() => {
+        const path = demoPaths[i++ % demoPaths.length];
+        setPulses((old) => ({ ...old, [path]: { at: Date.now(), type: i % 2 ? "read" : "write" } }));
+      }, 3600);
+      return () => window.clearInterval(id);
+    }
+    const source = new EventSource(`${apiBase()}/api/events`);
+    source.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as { type?: string; path?: string };
+        if ((event.type === "read" || event.type === "write" || event.type === "remember") && event.path) {
+          setPulses((old) => ({ ...old, [event.path as string]: { at: Date.now(), type: event.type as string } }));
+        }
+      } catch { /* ignore malformed local events */ }
+    };
+    return () => source.close();
+  }, [forceDemo]);
 
   const openNote = useCallback(async (path: string) => {
     const normalized = path.endsWith(".md") ? path : `${path}.md`;
@@ -390,13 +421,17 @@ export default function App() {
     }
     if (id === "new-note") void newNote();
     else if (id === "daily") void openDaily();
-    else if (id === "toggle-theme") setTheme((t) => t === "dark" ? "light" : "dark");
+    else if (id === "toggle-theme") setView("settings");
     else if (id === "reindex" && !(demoMode || forceDemo)) void api.reindex().then(refreshData).catch(() => undefined);
   }, [demoMode, forceDemo, newNote, openDaily, refreshData]);
 
   useEffect(() => {
-    localStorage.setItem("vault-theme", theme);
-  }, [theme]);
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setSystemTheme(media.matches ? "light" : "dark");
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -419,6 +454,26 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+
+  const chooseInitialFolder = useCallback(async () => {
+    if (!isTauri()) {
+      setView("settings");
+      return;
+    }
+    try {
+      const { pickFolder } = await import("./desktop");
+      const picked = await pickFolder("Choose VAULT memory folder");
+      if (!picked) return;
+      await desktop.setVaultPath(picked);
+      const engine = await desktop.startEngine(picked);
+      if (engine.baseUrl) setApiBase(engine.baseUrl);
+      await refreshDesktop();
+    } catch (e) {
+      setEngineError(e instanceof Error ? e.message : String(e));
+      setView("settings");
+    }
+  }, [refreshDesktop]);
+
   const showWelcome = forceWelcome || (!forceDemo && isTauri() && desktopState !== null && !desktopState.config.vaultPath);
   const indexingProgress = useMemo(() => {
     if (!stats) return 0.3;
@@ -426,14 +481,14 @@ export default function App() {
   }, [stats]);
 
   if (showWelcome) {
-    return <Welcome loading={booting} onChoose={() => setView("settings")} />;
+    return <Welcome loading={booting} onChoose={() => void chooseInitialFolder()} />;
   }
 
   return (
-    <div className={`app-shell ${theme}`} data-testid="app-shell">
+    <div className={`app-shell ${theme} ${isTauri() ? "native" : ""}`} data-testid="app-shell">
       <div className="aurora-bg" />
       <aside className="activity-rail">
-        <div className="rail-logo" title="VAULT"><Vault size={23} /></div>
+        <div className="rail-logo" title="VAULT"><Database size={23} /></div>
         <button className="rail-command" title="Command palette (⌘K)" onClick={() => setPaletteOpen(true)}><Command size={18} /><kbd>⌘K</kbd></button>
         <nav>
           {navItems.map((item) => (
@@ -444,7 +499,6 @@ export default function App() {
         </nav>
         <div className="rail-bottom">
           <button className={`rail-item ${view === "settings" ? "active" : ""}`} title="Settings (⌘6)" onClick={() => setView("settings")}><Settings size={18} /><span>Settings</span></button>
-          <button className="rail-item" title="Toggle theme" onClick={() => setTheme(dark ? "light" : "dark")}>{dark ? <Sun size={18} /> : <Moon size={18} />}<span>Theme</span></button>
         </div>
       </aside>
 
@@ -467,7 +521,7 @@ export default function App() {
               onDaily={() => void openDaily()}
             />
           )}
-          {view === "graph" && <GraphView graph={graph} dark={dark} onOpen={(p) => void openNote(p)} />}
+          {view === "graph" && <GraphView graph={graph} dark={dark} current={current} pulses={pulses} onOpen={(p) => void openNote(p)} />}
           {view === "timeline" && <TimelineView facts={facts} loadTimeline={loadTimeline} onOpen={(p) => void openNote(p)} />}
           {view === "inspector" && <MemoryInspector facts={facts} stats={memoryStats} recall={recallMemory} remember={rememberMemory} onOpen={(p) => void openNote(p)} />}
           {view === "import" && <ImportView defaultTarget={desktopState?.config.vaultPath} onImported={() => void refreshDesktop()} />}
