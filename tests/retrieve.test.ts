@@ -1,0 +1,27 @@
+import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { VaultIndexer } from "../src/core/index.js";
+import { analyzeQuery } from "../src/core/query.js";
+import { recall } from "../src/core/retrieve.js";
+
+
+describe("memory digest", () => {
+  it("surfaces chronological cross-session event facts with citations", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "engram-digest-"));
+    writeFileSync(join(dir, "a.md"), `---\ndate: 2023-04-29\n---\n# Trip\n\n**user**: We had a 7-day family road trip to Utah in February.\n`);
+    writeFileSync(join(dir, "b.md"), `---\ndate: 2023-04-29\n---\n# Camp\n\n**user**: I just got back from a 5-day camping trip to Yellowstone last month.\n`);
+    const ix = new VaultIndexer(dir);
+    await ix.scan({ embed: false });
+    const db = ix.db;
+    const analysis = analyzeQuery("How many days did I spend on camping trips this year?", new Date("2023-04-29T12:00:00Z"));
+    expect(analysis.temporal.since).toBe("2023-01-01");
+    const r = await recall(db, "How many days did I spend on camping trips this year?", { now: new Date("2023-04-29T12:00:00Z"), budgetTokens: 1200 });
+    expect(r.context).toContain("Extracted memory facts");
+    expect(r.context).toMatch(/duration_event/);
+    expect(r.context).toMatch(/a\.md|b\.md/);
+    ix.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

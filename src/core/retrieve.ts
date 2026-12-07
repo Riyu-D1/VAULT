@@ -1,6 +1,9 @@
 import type { EngramDB, ChunkRow } from "./db.js";
 import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
+import { overlapsRange } from "./timeparse.js";
+import { memoryDigest } from "./digest.js";
+import { rerankPairs, rerankerEnabled, sigmoid } from "./rerank.js";
 import {
   analyzeQuery,
   parseTemporalConstraint,
@@ -209,10 +212,10 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
 }
 
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
-  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number }[] = [];
+  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string }[] = [];
   try {
     rows = db.db
-      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance FROM facts ORDER BY date DESC LIMIT 4000")
+      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind FROM facts ORDER BY date DESC LIMIT 6000")
       .all() as typeof rows;
   } catch {
     return new Map();
@@ -224,12 +227,14 @@ function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): Chann
       const rare = termCoverage(analysis.rareTerms, r.text + " " + r.object);
       let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
       if (r.predicate === "mentioned") score -= 0.14;
+      if (r.predicate === "event_mention" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
+      if ((r.temporal_kind === "exact" || r.temporal_kind === "period") && analysis.type === "temporal") score += 0.08;
       if (analysis.cues.preference && /^(favorite:|like|love|enjoy|prefer)/.test(r.predicate)) score += 0.18;
       if (analysis.type === "update") score += r.status === "active" ? 0.16 : -0.16;
       else score += r.status === "active" ? 0.08 : -0.08;
-      if (analysis.temporal.explicit && r.date) {
-        const inRange = (!analysis.temporal.since || r.date >= analysis.temporal.since) && (!analysis.temporal.until || r.date <= analysis.temporal.until);
-        score += inRange ? 0.16 : -0.16;
+      if (analysis.temporal.explicit) {
+        const inRange = overlapsRange(r.event_start ?? r.date, r.event_end ?? r.event_start ?? r.date, analysis.temporal.since, analysis.temporal.until);
+        score += inRange ? 0.18 : -0.18;
       }
       return { ...r, score };
     })
@@ -462,13 +467,13 @@ function rareCoverageSet(text: string, rareTerms: string[]): Set<string> {
   return new Set(rareTerms.filter((t) => lower.includes(t)));
 }
 
-function packHits(
+async function packHits(
   db: EngramDB,
   query: string,
   channels: Channels,
   analysis: QueryAnalysis,
   opts: RecallOptions
-): Hit[] {
+): Promise<Hit[]> {
   const ids = new Set<number>();
   for (const ranks of Object.values(channels)) for (const id of ranks.keys()) ids.add(id);
   if (!ids.size) return [];
@@ -476,6 +481,23 @@ function packHits(
     .prepare(`SELECT * FROM chunks WHERE id IN (${[...ids].map(() => "?").join(",")})`)
     .all(...ids) as ChunkRow[];
   const pages = fusePages(rows, channels, analysis, opts.now ?? new Date());
+  // Optional local cross-encoder reranking. Fusion decides the candidate set;
+  // the cross-encoder then models query/passage interactions that BM25 and a
+  // bi-encoder cannot (e.g. "camping trips in the United States" vs Utah or
+  // Yellowstone evidence). Failure or absence of the model is non-fatal.
+  if (rerankerEnabled() && pages.length > 1) {
+    const topn = Math.max(4, Math.min(pages.length, Number(process.env.ENGRAM_RERANK_TOPN || 32)));
+    const top = pages.slice(0, topn);
+    const scores = await rerankPairs(query, top.map((p) => `${p.rep.heading_path || ""}
+${p.rep.text}`));
+    if (scores && scores.length === top.length) {
+      const maxFinal = Math.max(...top.map((p) => p.final), 1e-9);
+      for (let i = 0; i < top.length; i++) {
+        top[i].final = 0.74 * sigmoid(scores[i]) + 0.26 * (top[i].final / maxFinal);
+      }
+      pages.sort((a, b) => b.final - a.final);
+    }
+  }
   const budget = opts.budgetTokens ?? 2048;
   const snipTok = opts.snippetTokens ?? 260;
   const maxHits = opts.maxHits ?? 12;
@@ -528,7 +550,11 @@ function packHits(
         const cov = rareCoverageSet(pool[i].rep.text, analysis.rareTerms);
         const novel = [...cov].filter((t) => !covered.has(t)).length / denom;
         const base = pool[i].final / maxFinal;
-        const score = base * 0.78 + novel * 0.34;
+        // Aggregation questions need repeated mentions of the same facet across
+        // many sessions; treating those repetitions as redundant hides exactly
+        // the evidence the question asks us to count or combine.
+        const aggregate = analysis.type === "count" || analysis.cues.order || analysis.type === "temporal";
+        const score = aggregate ? base * 0.96 + novel * 0.06 : base * 0.78 + novel * 0.34;
         if (score > bestScore) { bestScore = score; bestI = i; }
       }
       const [p] = pool.splice(bestI, 1);
@@ -545,7 +571,8 @@ function packHits(
   // Only after every strong distinct page had a chance may a second chunk from
   // the same page enter. This preserves section-level detail without starving
   // coverage.
-  if (used < budget && hits.length >= Math.min(4, minUniquePages)) {
+  const allowExtraChunks = analysis.type !== "count" && analysis.type !== "temporal";
+  if (allowExtraChunks && used < budget && hits.length >= Math.min(4, minUniquePages)) {
     for (const p of pages) {
       if (used >= budget) break;
       const extras = p.chunks
@@ -583,7 +610,7 @@ export async function fusedQuery(
     title: titleCandidates(db, analysis, Math.floor(k / 2)),
     facts: factCandidates(db, analysis, k),
   };
-  return { hits: packHits(db, query, channels, analysis, opts), temporal: analysis.temporal };
+  return { hits: await packHits(db, query, channels, analysis, opts), temporal: analysis.temporal };
 }
 
 /** recall(): agent-facing context block with citations, packed under budget. */
@@ -592,15 +619,28 @@ export async function recall(
   question: string,
   opts: RecallOptions = {}
 ): Promise<{ context: string; hits: Hit[]; tokensUsed: number }> {
-  const { hits } = await fusedQuery(db, question, opts);
+  const now = opts.now ?? new Date();
+  const analysis = analyzeQuery(question, now);
+  const totalBudget = opts.budgetTokens ?? 2048;
+  const wantsDigest = analysis.type === "count" || analysis.type === "temporal" || analysis.type === "update" || analysis.type === "preference" || analysis.cues.order;
+  const digestBudget = wantsDigest
+    ? Math.min(analysis.type === "count" ? 900 : 650, Math.floor(totalBudget * (analysis.type === "count" ? 0.34 : 0.27)))
+    : Math.min(300, Math.floor(totalBudget * 0.12));
+  const digest = process.env.ENGRAM_MEMORY_DIGEST === "0"
+    ? { text: "", tokens: 0, n: 0 }
+    : memoryDigest(db, question, analysis, digestBudget);
+  const evidenceBudget = Math.max(128, totalBudget - digest.tokens);
+  const { hits } = await fusedQuery(db, question, { ...opts, budgetTokens: evidenceBudget });
   const lines: string[] = [];
+  if (digest.text) lines.push(digest.text);
   hits.forEach((h, i) => {
     const ref = `${h.path}${h.headingPath ? "#" + h.headingPath.split(" > ").pop() : ""}`;
     const date = h.dates.length ? ` (${h.dates[0]})` : "";
-    lines.push(`[${i + 1}] ${ref}${date}\n${h.snippet}`);
+    lines.push(`[${i + 1}] ${ref}${date}
+${h.snippet}`);
   });
   const context = lines.join("\n\n");
-  return { context, hits, tokensUsed: hits.reduce((a, h) => a + h.tokens, 0) };
+  return { context, hits, tokensUsed: digest.tokens + hits.reduce((a, h) => a + h.tokens, 0) };
 }
 
 // ---------- progressive disclosure helpers ----------
