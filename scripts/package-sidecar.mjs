@@ -19,6 +19,7 @@ fs.cpSync(path.join(staging, 'node_modules'), path.join(out, 'node_modules'), { 
 // Keep the desktop download small: transformers.js dynamically imports these optional
 // ONNX/image runtimes only when local vector embeddings are enabled. The engine is
 // designed to degrade cleanly to lexical/graph/fact hybrid retrieval when absent.
+fs.rmSync(path.join(out, 'node_modules', '.bin'), { recursive: true, force: true });
 for (const optional of ['onnxruntime-node', 'onnxruntime-web', 'onnxruntime-common', 'sharp', '@img']) {
   fs.rmSync(path.join(out, 'node_modules', optional), { recursive: true, force: true });
 }
