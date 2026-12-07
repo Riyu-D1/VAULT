@@ -1,3 +1,5 @@
+import { resolveTemporalMention } from "./timeparse.js";
+
 // Deterministic query understanding. No LLM calls: the goal is not to rewrite
 // the user's question, only to extract the constraints and answer cues that
 // retrieval should honor.
@@ -198,6 +200,10 @@ export function parseTemporalConstraint(q: string, now: Date): TemporalConstrain
     if (lower.includes("this week")) return finish(iso(addDays(now, -7)), iso(now), "this week");
     if (lower.includes("this month")) return finish(iso(addDays(now, -30)), iso(now), "this month");
   }
+  // Shared conversational forms not covered above: weekdays, next/last month
+  // as calendar spans, and the very common benchmark phrase "this year".
+  const tm = resolveTemporalMention(q, iso(now));
+  if (tm.kind !== "none" && tm.start) return finish(tm.start, tm.end ?? tm.start, tm.expression);
   return t;
 }
 

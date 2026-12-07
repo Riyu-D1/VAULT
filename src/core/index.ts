@@ -73,7 +73,9 @@ export class VaultIndexer {
       ),
       insEnt: db.prepare("INSERT OR IGNORE INTO entities(name,canonical) VALUES(?,?)"),
       insCE: db.prepare("INSERT OR IGNORE INTO chunk_entities(chunk_id,entity) VALUES(?,?)"),
-      insFact: db.prepare("INSERT INTO facts(chunk_id,text,date,subject,predicate,object,valid_from,valid_to,confidence,importance,source) VALUES(?,?,?,?,?,?,?,?,?,?,?)"),
+      insFact: db.prepare("INSERT INTO facts(chunk_id,text,date,subject,predicate,object,valid_from,valid_to,mention_date,event_start,event_end,temporal_kind,confidence,importance,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+      insRelation: db.prepare("INSERT OR IGNORE INTO relations(subject,predicate,object,fact_id,chunk_id,valid_from,valid_to,status,confidence) VALUES(?,?,?,?,?,?,?,?,?)"),
+      insEntityEdge: db.prepare("INSERT OR IGNORE INTO entity_edges(entity_a,entity_b,chunk_id,weight,edge_type) VALUES(?,?,?,?,?)"),
       insLink: db.prepare(
         "INSERT OR REPLACE INTO links(src_path,dst_target,dst_path,kind,line) VALUES(?,?,?,?,?)"
       ),
@@ -176,10 +178,29 @@ export class VaultIndexer {
         }
         for (const f of note.facts) {
           if (ch.text.includes(f.text.slice(0, 60))) {
-            s.insFact.run(cid, f.text, f.date, f.subject, f.predicate, f.object, f.validFrom ?? null, f.validTo ?? null, f.confidence, f.importance, f.source);
+            const finfo = s.insFact.run(cid, f.text, f.date, f.subject, f.predicate, f.object, f.validFrom ?? null, f.validTo ?? null, f.mentionDate ?? null, f.eventStart ?? null, f.eventEnd ?? null, f.temporalKind ?? "none", f.confidence, f.importance, f.source);
+            if (f.predicate !== "mentioned" && f.predicate !== "event_mention") {
+              s.insRelation.run(f.subject, f.predicate, f.object, Number(finfo.lastInsertRowid), cid, f.validFrom ?? null, f.validTo ?? null, "active", f.confidence);
+            }
           }
         }
       });
+      // Entity co-occurrence edges give retrieval a second graph hop beyond
+      // direct mentions. Entity names are already canonical lowercase in this
+      // index; cap very dense chunks so one list-heavy note cannot explode
+      // quadratically.
+      const chunkEntities = db.prepare("SELECT chunk_id, entity FROM chunk_entities WHERE chunk_id IN (SELECT id FROM chunks WHERE path=?)").all(rel) as { chunk_id: number; entity: string }[];
+      const byChunk = new Map<number, string[]>();
+      for (const row of chunkEntities) byChunk.set(row.chunk_id, [...(byChunk.get(row.chunk_id) ?? []), row.entity]);
+      for (const [cid, ents] of byChunk) {
+        const unique = [...new Set(ents)].slice(0, 20);
+        for (let i = 0; i < unique.length; i++) {
+          for (let j = i + 1; j < unique.length; j++) {
+            const [a, b] = [unique[i], unique[j]].sort();
+            s.insEntityEdge.run(a, b, cid, 1, "cooccurs");
+          }
+        }
+      }
       for (const l of note.links) {
         const dst = this.resolveTarget(l.target);
         s.insLink.run(

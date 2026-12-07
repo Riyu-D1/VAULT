@@ -17,6 +17,7 @@ hindsight-py, graphiti — each best-effort, recorded SKIPPED on failure.
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -33,7 +34,7 @@ TS_SYSTEMS = {"engram", "engram-bm25", "engram-vec", "naive-rag", "naive-fts",
               "fullctx", "oracle", "hindsight"}
 PY_SYSTEMS = {"mem0", "basic-memory", "hindsight-py", "graphiti"}
 PY_PACKAGES = {"mem0": "mem0ai", "basic-memory": "basic-memory",
-               "hindsight-py": "hindsight-api", "graphiti": "graphiti-core"}
+               "hindsight-py": "hindsight-all hindsight-client", "graphiti": "graphiti-core"}
 DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
                    "basic-memory", "hindsight-py", "graphiti"]
 
@@ -114,7 +115,7 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
                        subset: int | None) -> None:
     pkg = PY_PACKAGES.get(name)
     if pkg:
-        cmd = [sys.executable, "-m", "pip", "install", "-q", pkg]
+        cmd = [sys.executable, "-m", "pip", "install", "-q", *shlex.split(pkg)]
         print(f"$ {' '.join(cmd)}")
         subprocess.run(cmd, check=False)
     import competitors

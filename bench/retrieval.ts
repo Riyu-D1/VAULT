@@ -15,6 +15,7 @@ import { performance } from "node:perf_hooks";
 import { search, type Hit } from "../src/core/retrieve.js";
 import { loadLongMemEval, loadLocomo, lmeDate, type LmeItem, type LocomoConv } from "./lib/datasets.js";
 import { vaultFromLme, vaultFromLocomo, indexVault, lmeGoldOpaqueIds } from "./lib/ingest.js";
+import { loadLmeDev100Ids, loadLocomoDev50Ids, locomoQaRefs } from "./lib/devsubsets.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 const WORK = process.env.BENCH_WORK_DIR || join(BENCH, "work");
@@ -27,6 +28,7 @@ const { values: args } = parseArgs({
     offset: { type: "string", default: "0" },
     limit: { type: "string" },
     subset: { type: "string" },
+    dev: { type: "boolean", default: false },
     k: { type: "string", default: "5" },
     budget: { type: "string", default: "12000" },
     snippet: { type: "string", default: "180" },
@@ -182,7 +184,9 @@ function locomoGoldSessions(conv: LocomoConv, evidence: string[]): string[] {
 
 async function runLme() {
   const data = loadLongMemEval("s");
-  const items = data.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
+  const devIds = args.dev ? loadLmeDev100Ids() : null;
+  const source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
   const outFile = join(OUT, `${runName}.jsonl`);
@@ -208,8 +212,12 @@ async function runLocomo() {
   writeFileSync(outFile, "");
   const rows: Row[] = [];
   for (const conv of convs) {
+    const devIds = args.dev ? loadLocomoDev50Ids() : null;
+    const stableRefs = new Map(locomoQaRefs(conv).map((r) => [r.qa_index, r.qid]));
     const qas = conv.qa
-      .filter((q) => q.category >= 1 && q.category <= 4)
+      .map((qa, qaIndex) => ({ qa, qaIndex }))
+      .filter(({ qa }) => qa.category >= 1 && qa.category <= 4)
+      .filter(({ qaIndex }) => !devIds || devIds.has(stableRefs.get(qaIndex) ?? `${conv.sample_id}#${qaIndex}`))
       .filter((_, i) => (i + offset) % stride === 0)
       .slice(0, limit);
     if (!qas.length) continue;
@@ -220,7 +228,7 @@ async function runLocomo() {
       if (args.embed && stats.embedded !== stats.chunks) {
         throw new Error(`embedding validation failed: ${stats.embedded}/${stats.chunks} chunks embedded`);
       }
-      for (const [qi, qa] of qas.entries()) {
+      for (const { qa, qaIndex } of qas) {
         const t0 = performance.now();
         const hits = await search(idx.db, qa.question, {
           budgetTokens,
@@ -229,7 +237,7 @@ async function runLocomo() {
           embed: args.embed,
         });
         const ms = performance.now() - t0;
-        const row = scoreRow(`${conv.sample_id}#${qi}`, `cat${qa.category}`, locomoGoldSessions(conv, qa.evidence ?? []), hits, ms);
+        const row = scoreRow(stableRefs.get(qaIndex) ?? `${conv.sample_id}#${qaIndex}`, `cat${qa.category}`, locomoGoldSessions(conv, qa.evidence ?? []), hits, ms);
         rows.push(row);
         appendFileSync(outFile, JSON.stringify(row) + "\n");
       }

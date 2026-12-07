@@ -32,7 +32,7 @@ import os, sys, json, pathlib, subprocess
 REPO_URL    = os.environ.get("ENGRAM_REPO", "https://github.com/Riyu-D1/VAULT.git")
 COMMIT      = os.environ.get("ENGRAM_COMMIT", "{commit}")   # pinned commit
 SUBSET      = {subset}            # e.g. 50 → quick run; None → full benchmark
-LLM_MODEL   = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+LLM_MODEL   = os.environ.get("BENCH_LLM_MODEL", "Qwen/Qwen2.5-32B-Instruct-AWQ")
 EMBED_MODEL = os.environ.get("BENCH_EMBED_MODEL", "nomic-ai/nomic-embed-text-v1.5")
 USE_MOCK    = False               # True → mock LLM, smoke-test plumbing on CPU
 BUDGET      = 3000                # context budget in tokens for all systems
