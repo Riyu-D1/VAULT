@@ -16,6 +16,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "bench": "tsx bench/run.ts",
+    "sidecar:build": "npm run build && node scripts/package-sidecar.mjs",
+    "screenshots": "node scripts/capture-screenshots.mjs",
+    "tauri:build": "npm run sidecar:build && npm run ui:build && tauri build",
     "ui:dev": "npm --prefix ui run dev",
     "ui:build": "npm --prefix ui run build"
   },
@@ -33,6 +36,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
+    "@tauri-apps/cli": "2.13.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.0.0",
     "tsup": "^8.5.0",
