@@ -27,7 +27,7 @@ import {
 } from "./lib/judge.js";
 import { ollamaChat, countTokens } from "./lib/llm.js";
 import { SYSTEMS, type CtxResult } from "./lib/systems.js";
-import { loadLmeDev100Ids, loadLocomoDev50Ids } from "./lib/devsubsets.js";
+import { loadLmeDev100Ids, loadLmeDev60Ids, loadLocomoDev50Ids } from "./lib/devsubsets.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 // BENCH_WORK_DIR / BENCH_OUT_DIR redirect scratch vaults + results so a cloned
@@ -48,6 +48,7 @@ const { values: args } = parseArgs({
     // --subset N: first N questions (stride 1) — quick smoke runs on Kaggle/CI.
     subset: { type: "string" },
     dev: { type: "boolean", default: false },
+    lmeSplit: { type: "string", default: "" },
     concurrency: { type: "string", default: "1" },
     resume: { type: "boolean", default: true },
     tag: { type: "string" },
@@ -145,7 +146,13 @@ async function runLme() {
   const data = loadLongMemEval(args.dataset === "lme_oracle" ? "oracle" : "s");
   const done = doneIds();
   const devIds = args.dev ? loadLmeDev100Ids() : null;
-  const source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  let source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  if (!devIds && args.lmeSplit === "dev") {
+    const ids = loadLmeDev60Ids();
+    source = data.filter((it) => ids.has(it.question_id));
+  } else if (!devIds && args.lmeSplit === "holdout") {
+    source = data.filter((_, i) => i % 5 === 0);
+  }
   const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
   const todo = items.filter((it) => !done.has(it.question_id));
   console.log(`[${runName}] ${todo.length} questions to run (of ${items.length} selected)`);
@@ -296,7 +303,7 @@ async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: Ctx
   const prompt = lmeAnswerPrompt(ctx.context, item.question_date, item.question);
   const ans = await ollamaChat(prompt, {
     model: args.answer!,
-    numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+    numCtx: Math.max(2048, Math.min(40960, ctx.tokens + 1024)),
     maxTokens: 512,
   });
   const jp = lmeJudgePrompt(item.question_type, item.question, String(item.answer), ans.text, isAbs);
@@ -405,7 +412,7 @@ async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][
   const prompt = locomoAnswerPrompt(ctx.context, qa.question);
   const ans = await ollamaChat(prompt, {
     model: args.answer!,
-    numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+    numCtx: Math.max(2048, Math.min(40960, ctx.tokens + 1024)),
     maxTokens: 256,
   });
   const ref = String(qa.answer ?? qa.adversarial_answer ?? ""); // answers can be numbers (e.g. 2022)

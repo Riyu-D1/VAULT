@@ -67,6 +67,16 @@ export function selectLmeDev100(data: LmeItem[]): LmeItem[] {
   return pickHashed([...selected.values()], 100, (q) => q.question_id, `${seed}|order`);
 }
 
+/** Deterministically sample 60 questions from the non-holdout rows
+ * (original dataset index % 5 != 0). Holdout remains exactly index % 5 == 0. */
+export function selectLmeDev60(data: LmeItem[]): LmeItem[] {
+  const seed = "vault-lme-dev60-v1";
+  const pool = data.filter((_, i) => i % 5 !== 0);
+  const out = pickHashed(pool, 60, (q) => q.question_id, seed);
+  if (out.length !== 60) throw new Error(`LME dev60 subset has ${out.length} questions`);
+  return out;
+}
+
 export const LOCOMO_DEV50_ALLOCATION = { 1: 9, 2: 10, 3: 4, 4: 27 } as const;
 
 export interface LocomoQaRef {
@@ -116,6 +126,11 @@ export interface LocomoDevFile {
   version: number;
   allocation: Record<string, number>;
   questions: LocomoQaRef[];
+}
+
+export function loadLmeDev60Ids(): Set<string> {
+  const j = JSON.parse(readFileSync(join(DEVSET_DIR, "longmemeval-dev60.json"), "utf8")) as LmeDevFile;
+  return new Set(j.qids);
 }
 
 export function loadLmeDev100Ids(): Set<string> {

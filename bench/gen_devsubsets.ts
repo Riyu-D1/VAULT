@@ -10,6 +10,7 @@ import {
   LME_DEV100_ALLOCATION,
   LOCOMO_DEV50_ALLOCATION,
   selectLmeDev100,
+  selectLmeDev60,
   selectLocomoDev50,
 } from "./lib/devsubsets.js";
 
@@ -26,6 +27,16 @@ const lmeManifest = {
   qids: lme.map((q) => q.question_id),
 };
 writeFileSync(join(outDir, "longmemeval-dev100.json"), JSON.stringify(lmeManifest, null, 2) + "\n");
+
+const lme60 = selectLmeDev60(loadLongMemEval("s"));
+writeFileSync(join(outDir, "longmemeval-dev60.json"), JSON.stringify({
+  name: "longmemeval-dev60",
+  version: 1,
+  seed: "vault-lme-dev60-v1",
+  allocation: { non_holdout_sample: 60 },
+  abstention_target: 0,
+  qids: lme60.map((q) => q.question_id),
+}, null, 2) + "\n");
 
 const locomo = selectLocomoDev50(loadLocomo());
 const locomoManifest = {
