@@ -5,6 +5,8 @@ Scoring is expected DEV gain versus implementation cost. Ideas are tuned only on
 | status | idea | source | expected gain | cost | notes |
 |---|---|---|---:|---:|---|
 | kept (iter1) | Enable local cross-encoder reranking by default for top retrieval candidates | Hindsight/Graphiti/Cognee all use cross-encoders; `docs/research/competitors.md` | +2-5 | low | Already implemented behind `ENGRAM_RERANKER=1`; needs honest before/after measurement. Especially useful for lexical/semantic ambiguity in multi-session evidence. |
+| kept (iter3) | Speaker-attribution-aware ranking: boost user-turn evidence for user-action questions | LongMemEval user-centric questions; Mem0 user scoping | +2-4 | low | Improved recall-all 81.82→85.45, especially multi-session/temporal. |
+
 | queued | Session-level evidence expansion: after selecting a high-ranking chunk, include adjacent turns/session tail when answer spans multiple turns | LongMemEval paper/error analysis; chat evidence is conversational | +1-3 | low | Current snippets are 260-token windows and can cut off the answer turn. Must not blow token budget. |
 | queued | Question-type-aware snippet sizing/count: count/multi-session gets more small citations; lookup gets fewer longer citations | Hindsight token-budget packing + LongMemEval per-type failures | +1-3 | low | Current MMR has aggregation behavior but fixed snippet size. |
 | queued | Query expansion for acronyms, aliases, and inflected forms using deterministic local rules + entity index | classical IR / Graphiti entity resolution | +1-2 | low-med | Avoid LLM cost. Target exact lexical misses. |
