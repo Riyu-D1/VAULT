@@ -25,3 +25,12 @@ describe("memory digest", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("query analysis", () => {
+  it("splits meaningful hyphenated compounds without losing the compound", () => {
+    const a = analyzeQuery("What gardening-related activity did I do two weeks ago?", new Date("2023-05-05T12:00:00Z"));
+    expect(a.terms).toContain("gardening-related");
+    expect(a.terms).toContain("gardening");
+    expect(a.terms).toContain("related");
+  });
+});

@@ -93,6 +93,14 @@ export function queryTerms(q: string): string[] {
         .toLowerCase()
         .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
         .split(/\s+/)
+        .flatMap((t) => {
+          // Hyphenated compounds are tokenized as separate lexical units by
+          // FTS and by conversational text ("gardening-related" vs
+          // "gardening"). Keep the compound and add its meaningful parts so
+          // one hyphenation choice does not hide otherwise exact evidence.
+          const parts = t.split(/[-‐‑‒–—]/u).filter((x) => x.length > 2 && x !== t);
+          return [t, ...parts];
+        })
         .filter((t) => t.length > 1 && !STOPWORDS.has(t))
     ),
   ];
