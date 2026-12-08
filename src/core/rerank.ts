@@ -9,7 +9,7 @@ let loadPromise: Promise<{ tok: unknown; model: unknown } | null> | null = null;
 
 export function rerankerEnabled(): boolean {
   const v = (process.env.ENGRAM_RERANKER || "").toLowerCase();
-  return v === "1" || v === "true" || v === "on" || !!process.env.ENGRAM_RERANK_MODEL;
+  return v !== "0" && v !== "false" && v !== "off";
 }
 
 async function load(): Promise<{ tok: unknown; model: unknown } | null> {
