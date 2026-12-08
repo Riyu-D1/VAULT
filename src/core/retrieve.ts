@@ -9,6 +9,7 @@ import {
   parseTemporalConstraint,
   queryTerms,
   termCoverage,
+  termInText,
   type QueryAnalysis,
   type TemporalConstraint,
 } from "./query.js";
@@ -469,6 +470,20 @@ function rareCoverageSet(text: string, rareTerms: string[]): Set<string> {
   return new Set(rareTerms.filter((t) => lower.includes(t)));
 }
 
+/** User-turn evidence is much stronger than assistant advice for questions
+ * about what the user did, attended, bought, or prefers. Returns 0..1. */
+function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!analysis.cues.userCentric) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  let hits = 0;
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+    if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
+  }
+  return Math.min(1, hits / 2);
+}
+
 async function packHits(
   db: EngramDB,
   query: string,
@@ -496,6 +511,13 @@ ${p.rep.text}`));
       const maxFinal = Math.max(...top.map((p) => p.final), 1e-9);
       for (let i = 0; i < top.length; i++) {
         top[i].final = 0.74 * sigmoid(scores[i]) + 0.26 * (top[i].final / maxFinal);
+      }
+      // Cross-encoders judge topical relevance, but not speaker attribution.
+      // For user-action aggregation/temporal questions, preserve that missing
+      // dimension with a bounded deterministic user-turn evidence boost.
+      const userAction = analysis.type === "count" || analysis.type === "temporal" || analysis.type === "update";
+      if (userAction) {
+        for (const p of pages) p.final *= 1 + 0.28 * userTurnEvidence(p.rep, analysis);
       }
       pages.sort((a, b) => b.final - a.final);
     }
