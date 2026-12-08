@@ -5,3 +5,4 @@
 | setup | 61c1c0b | STEP0 clean Kaggle bench + fixed DEV60/HOLDOUT split + local CPU harness | pending | pending | local proxy: Qwen2.5-1.5B, budget 1500 | infrastructure only; not an engine iteration |
 | retrieval-baseline | pre-loop | BM25/structured retrieval, k=5, DEV60 | recall-all 78.18% (43/55), multi-session 66.67%, temporal 73.33%, preference 57.14% | — | p50 95ms | baseline; no LLM calls |
 | iter1 | a69d69f | enable cross-encoder reranking by default | recall-all 78.18% | recall-all 81.82% (+3.64 pts); multi-session +8.3, knowledge-update +20, no type drops | p50 95ms -> 1620ms | KEEP: exceeds +1 pt with no per-type regression >2 |
+| iter2 | uncommitted/reverted | colloquial relative dates (“couple/few days ago”) | recall-all 81.82% | recall-all 81.82% (+0.00 pts); recall-any +1.82 but no type recall-all gain | p50 1620ms -> 1567ms | REJECT: no recall-all improvement >=1 pt; reverted |
