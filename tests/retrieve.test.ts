@@ -39,3 +39,14 @@ describe("query analysis", () => {
 
   });
 });
+
+describe("temporal intent analysis", () => {
+  it("treats future planning dates as event time rather than memory-mention time", () => {
+    const a = analyzeQuery("I'm planning my meal prep next week, any suggestions for new recipes?", new Date("2023-05-30T12:00:00Z"));
+    expect(a.temporal.explicit).toBe(false);
+    expect(a.temporal.futureEvent).toBe(true);
+    expect(a.terms).not.toContain("next");
+    expect(a.terms).not.toContain("week");
+    expect(a.type).toBe("general");
+  });
+});

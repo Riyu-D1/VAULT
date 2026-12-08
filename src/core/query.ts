@@ -19,6 +19,8 @@ export interface TemporalConstraint {
   preferRecent: boolean;
   explicit: boolean;
   text?: string;
+  /** True when a future date belongs to the planned event rather than the memory mention. */
+  futureEvent?: boolean;
 }
 
 export interface QueryAnalysis {
@@ -67,7 +69,7 @@ const NUMBER_WORDS: Record<string, number> = {
 const TEMPORAL_EXPR_WORDS = new Set([
   "monday","tuesday","wednesday","thursday","friday","saturday","sunday",
   "week","weeks","month","months","year","years","day","days",
-  "today","yesterday","tomorrow","past","last","during",
+  "today","yesterday","tomorrow","past","last","next","during",
 ]);
 
 const MONTHS: Record<string, number> = {
@@ -211,9 +213,16 @@ export function parseTemporalConstraint(q: string, now: Date): TemporalConstrain
     if (lower.includes("this week")) return finish(iso(addDays(now, -7)), iso(now), "this week");
     if (lower.includes("this month")) return finish(iso(addDays(now, -30)), iso(now), "this month");
   }
-  // Shared conversational forms not covered above: weekdays, next/last month
-  // as calendar spans, and the very common benchmark phrase "this year".
+  // Shared conversational forms not covered above: weekdays, last month as
+  // calendar spans, and the very common benchmark phrase "this year". Future
+  // planning expressions ("next week", "tomorrow") are event times, not memory
+  // mention times: evidence about a future meal/trip/appointment is normally
+  // written before the question date, so constraining session dates to the
+  // future window would actively hide the correct memory. Verbatim keeps this
+  // mention-time/event-time distinction explicit in its resolver.
+  const futurePlanning = /\b(?:next\s+(?:week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow)\b/.test(lower);
   const tm = resolveTemporalMention(q, iso(now));
+  if (futurePlanning && tm.kind !== "none" && tm.start) return { preferRecent: false, explicit: false, text: tm.expression, futureEvent: true };
   if (tm.kind !== "none" && tm.start) return finish(tm.start, tm.end ?? tm.start, tm.expression);
   return t;
 }
@@ -226,7 +235,7 @@ export function analyzeQuery(raw: string, now = new Date()): QueryAnalysis {
   // "two months ago"), its words must not also act as lexical evidence terms:
   // sessions dated January rarely contain the literal word "January", so these
   // terms are pure noise for both BM25 coverage and strict-AND matching.
-  const stripTemporal = temporal.explicit || temporal.preferRecent;
+  const stripTemporal = temporal.explicit || temporal.preferRecent || temporal.futureEvent === true;
   const terms = queryTerms(raw).filter((t) => {
     if (!stripTemporal) return true;
     if (TEMPORAL_EXPR_WORDS.has(t)) return false;
