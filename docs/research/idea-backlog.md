@@ -9,6 +9,7 @@ Scoring is expected DEV gain versus implementation cost. Ideas are tuned only on
 
 | kept (iter5) | Calibrate cross-encoder scores with per-query min-max normalization and query-type-aware weighting | direct failure analysis of iter4; Hindsight rank normalization | +2-4 | low | Current sigmoid(raw negative logits) is near zero for almost every candidate, so initial rank dominates and CE cannot reorder. |
 | kept (iter7) | Hyphenated-compound query token expansion | lexical mismatch failure analysis | +1-2 | low | recall-all 89.09→90.91; fixed gardening-related temporal miss with no per-type regression. |
+| kept (iter9) | Remove count/temporal scaffold terms from lexical evidence | IR precision failure analysis | +1-3 | low | recall-all 90.91→92.73; fixed baking multi-session aggregation. Ablation showed broad event/activity removal hurts cultural-event preference retrieval, so only true scaffolds are filtered. |
 
 | queued | Session-level evidence expansion: after selecting a high-ranking chunk, include adjacent turns/session tail when answer spans multiple turns | LongMemEval paper/error analysis; chat evidence is conversational | +1-3 | low | Current snippets are 260-token windows and can cut off the answer turn. Must not blow token budget. |
 | rejected (iter4) | Semantic fallback: cross-encoder reranks every page for recommendation/preference questions | two-stage IR / Hindsight cross-encoder | +1-3 | med | No gain because uncalibrated negative logits were compressed near zero; revisit only after calibration fix. |
