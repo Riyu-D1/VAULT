@@ -215,10 +215,10 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
 }
 
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
-  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string }[] = [];
+  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
   try {
     rows = db.db
-      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind FROM facts ORDER BY date DESC LIMIT 6000")
+      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind, source FROM facts ORDER BY date DESC LIMIT 6000")
       .all() as typeof rows;
   } catch {
     return new Map();
@@ -230,7 +230,8 @@ function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): Chann
       const rare = termCoverage(analysis.rareTerms, r.text + " " + r.object);
       let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
       if (r.predicate === "mentioned") score -= 0.14;
-      if (r.predicate === "event_mention" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
+      if (analysis.cues.userCentric) score += r.source === "assistant" ? -0.18 : r.source === "user" ? 0.08 : 0;
+      if (r.predicate === "event_mention" && r.source !== "assistant" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
       if ((r.temporal_kind === "exact" || r.temporal_kind === "period") && analysis.type === "temporal") score += 0.08;
       if (analysis.cues.preference && /^(favorite:|like|love|enjoy|prefer)/.test(r.predicate)) score += 0.18;
       if (analysis.type === "update") score += r.status === "active" ? 0.16 : -0.16;
