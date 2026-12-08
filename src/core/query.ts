@@ -31,6 +31,8 @@ export interface QueryAnalysis {
   temporal: TemporalConstraint;
   cues: {
     preference: boolean;
+    /** Main verb in "did I/we <verb>" user-action questions. */
+    actionVerb?: string;
     numeric: boolean;
     date: boolean;
     person: boolean;
@@ -244,6 +246,8 @@ export function analyzeQuery(raw: string, now = new Date()): QueryAnalysis {
   const date = temporal.explicit || /\b(when|what date|which day|what month|what year)\b/.test(lower);
   const person = /\b(who|with whom|whose|person|friend|coworker|colleague|partner)\b/.test(lower) || entities.length > 0;
   const userCentric = /\b(i|me|my|mine|we|our|user)\b/.test(lower);
+  const actionM = lower.match(/\bdid\s+(?:i|we)\s+([a-z][a-z-]+)/);
+  const actionVerb = actionM && !/^(do|doing|done|have|had|get|got|go|went|say|said|tell|told)$/.test(actionM[1]) ? actionM[1] : undefined;
 
   let type: QueryType = "general";
   if (count) type = "count";
@@ -268,7 +272,7 @@ export function analyzeQuery(raw: string, now = new Date()): QueryAnalysis {
     entities,
     phrases,
     temporal,
-    cues: { preference, numeric, date, person, current, order, count, duration, userCentric },
+    cues: { preference, numeric, date, person, current, order, count, duration, userCentric, actionVerb },
   };
 }
 

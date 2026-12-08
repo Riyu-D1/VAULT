@@ -35,5 +35,7 @@ describe("query analysis", () => {
 
     expect(analyzeQuery("How many times did I bake something in the past two weeks?", new Date("2023-05-30T12:00:00Z")).terms).toEqual(["bake"]);
 
+    expect(analyzeQuery("How many properties did I view before making an offer?", new Date("2023-03-08T12:00:00Z")).cues.actionVerb).toBe("view");
+
   });
 });

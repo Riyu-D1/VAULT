@@ -470,6 +470,24 @@ function rareCoverageSet(text: string, rareTerms: string[]): Set<string> {
   return new Set(rareTerms.filter((t) => lower.includes(t)));
 }
 
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Match first-person performance of the queried action rather than any
+ * incidental occurrence of the verb ("offer" in a university offer vs offering
+ * on a property). Light morphology covers bake/baked/view/viewed without a
+ * stemmer dependency. */
+function firstPersonActionHit(line: string, verb: string): boolean {
+  const base = verb.toLowerCase().replace(/e$/, "");
+  const irregular: Record<string, string[]> = {
+    make: ["made"], buy: ["bought"], go: ["went"], take: ["took"], see: ["saw"], eat: ["ate"], drink: ["drank"], run: ["ran"], swim: ["swam"], write: ["wrote"], read: ["read"],
+  };
+  const forms = [base, ...(irregular[verb.toLowerCase()] ?? [])].filter((x) => x.length >= 3).map(escapeRe);
+  if (!forms.length) return false;
+  return new RegExp(`\\bi(?:\\s+have|'ve)?(?:\\s+(?:just|recently|also|finally))?\\s+(?:${forms.join("|")})\\w*`, "i").test(line);
+}
+
 /** User-turn evidence is much stronger than assistant advice for questions
  * about what the user did, attended, bought, or prefers. Returns 0..1. */
 function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
@@ -479,7 +497,10 @@ function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   let hits = 0;
   for (const line of lines) {
     const lower = line.toLowerCase();
-    if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
+    if (analysis.cues.actionVerb) {
+      if (firstPersonActionHit(line, analysis.cues.actionVerb)) hits++;
+      else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits += 0.2;
+    } else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
   }
   return Math.min(1, hits / 2);
 }
