@@ -353,6 +353,7 @@ function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number
   const rare = termCoverage(analysis.rareTerms, chunk.text);
   let s = cov.coverage * 0.45 + rare.coverage * 0.35;
   const lower = chunk.text.toLowerCase();
+  s += 0.5 * sportsParticipationEvidence(chunk, analysis);
   for (const p of analysis.phrases) if (lower.includes(p.toLowerCase())) s += 0.18;
   for (const e of analysis.entities) if (lower.includes(e.toLowerCase())) s += 0.12;
   if (analysis.cues.preference && /\b(favorite|favourite|prefer|preferred|like|love|enjoy|hate|dislike|into|fan of)\b/i.test(chunk.text)) s += 0.1;
@@ -471,6 +472,20 @@ function rareCoverageSet(text: string, rareTerms: string[]): Set<string> {
   return new Set(rareTerms.filter((t) => lower.includes(t)));
 }
 
+const SPORT_INSTANCE_RE = /\b(?:triathlon|marathon|half-marathon|ultramarathon|5k|10k|race|soccer|football|volleyball|basketball|tennis|badminton|swim(?:ming)?|cycling|bike race|tournament|league|hockey|baseball|golf|rowing|skiing|snowboarding)\b/i;
+const ACTION_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|finally))?\s+(?:participat\w*|compet\w*|complet\w*|finish\w*|ran|run|played?|joined?|swam|swim\w*|cycled|biked|trained)\b/i;
+
+/** Concrete sports memories usually name the event/instance rather than the
+ * hypernym "sports". Require both first-person participation and a sport
+ * instance in user evidence. */
+function sportsParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!/\bsports?\b|\bathletic\b/i.test(analysis.raw)) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  let hits = 0;
+  for (const line of lines) if (ACTION_COMPLETION_RE.test(line) && SPORT_INSTANCE_RE.test(line)) hits++;
+  return Math.min(1, hits);
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -503,7 +518,7 @@ function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
       else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits += 0.2;
     } else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
   }
-  return Math.min(1, hits / 2);
+  return Math.max(Math.min(1, hits / 2), sportsParticipationEvidence(chunk, analysis));
 }
 
 async function packHits(
