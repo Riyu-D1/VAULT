@@ -124,7 +124,7 @@ async function withVault<T>(dir: string, embed: boolean, fn: (idx: VaultIndexer)
     return await fn(idx);
   } finally {
     idx.stop();
-    rmSync(dir, { recursive: true, force: true });
+    if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   }
 }
 

@@ -23,6 +23,7 @@ export interface CtxResult {
 export interface MemorySystem {
   name: string;
   needsIndex: boolean; // false for pure-LLM baselines
+  needsEmbeddings?: boolean; // default true when indexed
   getContext(idx: VaultIndexer | null, question: string, meta: QMeta): Promise<CtxResult>;
 }
 
@@ -121,6 +122,7 @@ export const naiveRag: MemorySystem = {
 export const naiveFts: MemorySystem = {
   name: "naive-fts",
   needsIndex: true,
+  needsEmbeddings: false,
   async getContext(idx, question, meta) {
     const t0 = Date.now();
     const terms = question
