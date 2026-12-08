@@ -99,8 +99,19 @@ def start_llm(model: str = LLM_MODEL, port: int = LLM_PORT, backend: str = "auto
             # a 14B AWQ single-GPU model before considering llama.cpp.
             if backend == "auto" and "32B" in model:
                 fallback = os.environ.get("BENCH_LLM_FALLBACK_MODEL", "Qwen/Qwen2.5-14B-Instruct-AWQ")
-                print(f"vLLM could not fit/start {model}; falling back to {fallback}")
-                return start_llm(fallback, port, backend)
+                print(f"vLLM could not fit/start {model}; falling back to {fallback} on one GPU")
+                # The 14B fallback is intentionally single-GPU: on 2xT4 the
+                # second device remains available for embeddings/retrieval, and
+                # a small AWQ model does not need tensor-parallel communication.
+                old_tp = os.environ.get("BENCH_VLLM_TP")
+                os.environ["BENCH_VLLM_TP"] = "1"
+                try:
+                    return start_llm(fallback, port, backend)
+                finally:
+                    if old_tp is None:
+                        os.environ.pop("BENCH_VLLM_TP", None)
+                    else:
+                        os.environ["BENCH_VLLM_TP"] = old_tp
             if backend == "vllm":
                 raise RuntimeError("vLLM failed to become ready; see logs/vllm.log")
         except ImportError:
