@@ -353,7 +353,7 @@ function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number
   const rare = termCoverage(analysis.rareTerms, chunk.text);
   let s = cov.coverage * 0.45 + rare.coverage * 0.35;
   const lower = chunk.text.toLowerCase();
-  s += 0.5 * sportsParticipationEvidence(chunk, analysis);
+  s += 0.5 * typedEpisodicEvidence(chunk, analysis);
   for (const p of analysis.phrases) if (lower.includes(p.toLowerCase())) s += 0.18;
   for (const e of analysis.entities) if (lower.includes(e.toLowerCase())) s += 0.12;
   if (analysis.cues.preference && /\b(favorite|favourite|prefer|preferred|like|love|enjoy|hate|dislike|into|fan of)\b/i.test(chunk.text)) s += 0.1;
@@ -486,6 +486,33 @@ function sportsParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): 
   return Math.min(1, hits);
 }
 
+const COOKING_INSTANCE_RE = /\b(?:cake|cookies?|brownies?|bread|pastry|pastries|pie|tart|shortcake|pizza|pasta|lasagna|soup|stew|curry|salad|sandwich|dinner|lunch|breakfast|meal|dish|recipe|dessert)\b/i;
+const COOKING_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|finally))?\s+(?:cook\w*|bak\w*|made|prepared?|roast\w*|grill\w*|fried)\b/i;
+
+/** Cooking questions often use the hypernym ("cooking something") while the
+ * memory names the concrete food and a completion verb ("baked a cake"). */
+function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!/\b(?:cook\w*|bak\w*|food|meal|dish|recipe|dessert)\b/i.test(analysis.raw)) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const contextTerms = analysis.rareTerms.filter((t) => !/^(cook\w*|bak\w*|food|meal|dish|recipe|dessert|couple|few|several|days?|weeks?|months?)$/.test(t));
+  let hits = 0;
+  let contextualHits = 0;
+  for (const line of lines) {
+    if (COOKING_COMPLETION_RE.test(line) && COOKING_INSTANCE_RE.test(line)) {
+      hits++;
+      if (!contextTerms.length || contextTerms.some((t) => termInText(t, line.toLowerCase()))) contextualHits++;
+    }
+  }
+  // A cooking episode without the queried context (for example, for a friend)
+  // is weak topical evidence, not proof that this is the requested mention.
+  if (contextTerms.length && hits > 0 && contextualHits === 0) return 0.15;
+  return Math.min(1, contextualHits || hits);
+}
+
+function typedEpisodicEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis));
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -518,7 +545,7 @@ function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
       else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits += 0.2;
     } else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
   }
-  return Math.max(Math.min(1, hits / 2), sportsParticipationEvidence(chunk, analysis));
+  return Math.max(Math.min(1, hits / 2), typedEpisodicEvidence(chunk, analysis));
 }
 
 async function packHits(
@@ -568,6 +595,15 @@ ${p.rep.text}`));
       const userAction = analysis.type === "count" || analysis.type === "temporal" || analysis.type === "update";
       if (userAction) {
         for (const p of pages) p.final *= 1 + 0.28 * userTurnEvidence(p.rep, analysis);
+      } else if (analysis.cues.userCentric) {
+        for (const p of pages) {
+          // General user-centric questions do not get the broad count/temporal
+          // speaker boost (too noisy). A concrete typed episodic frame is much
+          // higher precision, but it can occur in a different candidate chunk
+          // from the representative, so score it across the page candidates.
+          const evidenceRep = p.chunks.length > 1 ? { ...p.rep, text: p.chunks.map((c) => c.text).join("\n") } : p.rep;
+          p.final *= 1 + 0.48 * typedEpisodicEvidence(evidenceRep, analysis);
+        }
       }
       pages.sort((a, b) => b.final - a.final);
     }
