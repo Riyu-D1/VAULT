@@ -1,0 +1,21 @@
+# Memory-system idea backlog
+
+Scoring is expected DEV gain versus implementation cost. Ideas are tuned only on the fixed LongMemEval DEV60 split (`index % 5 != 0`, fixed seed); HOLDOUT (`index % 5 == 0`) is validation only. Local proxy uses Qwen2.5-1.5B through Ollama and a 1,500-token evidence budget because the host is a CPU-only Intel Mac.
+
+| status | idea | source | expected gain | cost | notes |
+|---|---|---|---:|---:|---|
+| queued | Enable local cross-encoder reranking by default for top retrieval candidates | Hindsight/Graphiti/Cognee all use cross-encoders; `docs/research/competitors.md` | +2-5 | low | Already implemented behind `ENGRAM_RERANKER=1`; needs honest before/after measurement. Especially useful for lexical/semantic ambiguity in multi-session evidence. |
+| queued | Session-level evidence expansion: after selecting a high-ranking chunk, include adjacent turns/session tail when answer spans multiple turns | LongMemEval paper/error analysis; chat evidence is conversational | +1-3 | low | Current snippets are 260-token windows and can cut off the answer turn. Must not blow token budget. |
+| queued | Question-type-aware snippet sizing/count: count/multi-session gets more small citations; lookup gets fewer longer citations | Hindsight token-budget packing + LongMemEval per-type failures | +1-3 | low | Current MMR has aggregation behavior but fixed snippet size. |
+| queued | Query expansion for acronyms, aliases, and inflected forms using deterministic local rules + entity index | classical IR / Graphiti entity resolution | +1-2 | low-med | Avoid LLM cost. Target exact lexical misses. |
+| queued | Consolidated preference/profile digest promoted for preference questions | Mem0/Hindsight typed memory | +1-2 | med | Facts exist but user preferences may not be separated strongly enough. |
+| queued | Temporal event timeline compression with exact date arithmetic hints | Hindsight event intervals; Zep bi-temporal facts | +2-4 | med | Event extraction exists; presentation may not make durations/ordering explicit enough for a small answer model. |
+| queued | Knowledge-update conflict display: group superseded/active facts chronologically and explicitly label final state | Zep invalidation, Mem0 update ops | +1-3 | med | Facts have status but answers may still see stale raw snippets first. |
+| queued | Multi-hop entity graph spreading activation from question entities to co-occurring entities before fusion | Hindsight graph arm; Graphiti retrieval | +1-3 | med | Current graph channel is shallow/direct. |
+| queued | Answer-aware evidence ordering: put digest/facts and highest-confidence exact answer span first; raw corroboration after | Hindsight evidence ordering; small-model prompting | +1-2 | low | Small local models often copy the first plausible span. |
+| ruled out (local loop) | LLM extraction at write time | Hindsight/Mem0 | high potential | very high | Too slow on CPU-only DEV loop and changes ingestion cost profile; may reconsider as a Kaggle-only final experiment. |
+| ruled out (constraint) | Paid hosted embeddings/LLMs/rerankers | many systems | unknown | prohibited | User forbids paid APIs/costs. |
+
+## Failure targets
+
+The previous retrieval ablation (`docs/research/ablations.md`) showed weakest recall in multi-session (0.500 recall-all) and temporal reasoning (0.654). These types get priority. Single-session assistant lookups must not regress because they depend on exact raw evidence.

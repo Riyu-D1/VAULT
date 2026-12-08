@@ -15,7 +15,7 @@ import { performance } from "node:perf_hooks";
 import { search, type Hit } from "../src/core/retrieve.js";
 import { loadLongMemEval, loadLocomo, lmeDate, type LmeItem, type LocomoConv } from "./lib/datasets.js";
 import { vaultFromLme, vaultFromLocomo, indexVault, lmeGoldOpaqueIds } from "./lib/ingest.js";
-import { loadLmeDev100Ids, loadLocomoDev50Ids, locomoQaRefs } from "./lib/devsubsets.js";
+import { loadLmeDev100Ids, loadLmeDev60Ids, loadLocomoDev50Ids, locomoQaRefs } from "./lib/devsubsets.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 const WORK = process.env.BENCH_WORK_DIR || join(BENCH, "work");
@@ -29,6 +29,7 @@ const { values: args } = parseArgs({
     limit: { type: "string" },
     subset: { type: "string" },
     dev: { type: "boolean", default: false },
+    lmeSplit: { type: "string", default: "" },
     k: { type: "string", default: "5" },
     budget: { type: "string", default: "12000" },
     snippet: { type: "string", default: "180" },
@@ -170,7 +171,7 @@ async function retrieveLme(item: LmeItem): Promise<Row> {
     return scoreRow(item.question_id, item.question_type, gold, hits, ms);
   } finally {
     idx.stop();
-    rmSync(dir, { recursive: true, force: true });
+    if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -185,7 +186,13 @@ function locomoGoldSessions(conv: LocomoConv, evidence: string[]): string[] {
 async function runLme() {
   const data = loadLongMemEval("s");
   const devIds = args.dev ? loadLmeDev100Ids() : null;
-  const source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  let source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  if (!devIds && args.lmeSplit === "dev") {
+    const ids = loadLmeDev60Ids();
+    source = data.filter((it) => ids.has(it.question_id));
+  } else if (!devIds && args.lmeSplit === "holdout") {
+    source = data.filter((_, i) => i % 5 === 0);
+  }
   const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
@@ -243,7 +250,7 @@ async function runLocomo() {
       }
     } finally {
       idx.stop();
-      rmSync(dir, { recursive: true, force: true });
+      if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
     }
     console.log(`${conv.sample_id}: cumulative rows ${rows.length}`);
   }
