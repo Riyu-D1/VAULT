@@ -8,7 +8,7 @@
 // requires every gold session in the top-k distinct retrieved sessions.
 
 import { parseArgs } from "node:util";
-import { mkdirSync, appendFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
@@ -38,6 +38,7 @@ const { values: args } = parseArgs({
     candidates: { type: "string", default: "80" },
     tag: { type: "string" },
     system: { type: "string", default: "engram" },
+    resume: { type: "boolean", default: true },
   },
 });
 
@@ -174,7 +175,10 @@ async function retrieveLmeVerbatim(item: LmeItem): Promise<Row> {
     tokenBudget: budgetTokens,
     qx: !/^(0|false|off)$/i.test(process.env.VERBATIM_QX || ""),
   });
-  const ms = performance.now() - t0;
+  // Spawning the Python adapter is bench-harness overhead, not verbatim
+  // retrieval latency. Use the provider's own end-to-end retrieve timing
+  // (including QX/packing) so comparisons are not dominated by process startup.
+  const ms = typeof r.retrieve_ms === "number" ? r.retrieve_ms : performance.now() - t0;
   const ids = (r.hit_doc_ids?.length ? r.hit_doc_ids : r.doc_ids) ?? [];
   const hits = verbatimHits(ids);
   const gold = item.question_id.endsWith("_abs") ? [] : lmeGoldOpaqueIds(item);
@@ -228,20 +232,29 @@ async function runLme() {
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
   const outFile = join(OUT, `${runName}.jsonl`);
-  writeFileSync(outFile, "");
   const rows: Row[] = [];
+  if (args.resume && existsSync(outFile)) {
+    for (const line of readFileSync(outFile, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try { rows.push(JSON.parse(line) as Row); } catch { /* ignore partial tail */ }
+    }
+  } else {
+    writeFileSync(outFile, "");
+  }
+  const done = new Set(rows.map((r) => r.qid));
+  const pending = items.filter((it) => !done.has(it.question_id));
   if (systemName === "verbatim") {
     console.log(`prebuilding ${items.length} verbatim haystacks in ${WORK}/verbatim-stores`);
     await prebuildVerbatim(items, WORK);
   } else if (systemName !== "engram") {
     throw new Error(`retrieval harness supports only engram and verbatim, got ${systemName}`);
   }
-  for (const [i, item] of items.entries()) {
+  for (const [i, item] of pending.entries()) {
     const row = systemName === "verbatim" ? await retrieveLmeVerbatim(item) : await retrieveLme(item);
     rows.push(row);
     appendFileSync(outFile, JSON.stringify(row) + "\n");
     const vec = row.hits.some((h) => h.channels.includes("vec")) ? 1 : 0;
-    console.log(`${i + 1}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} vec=${vec} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
+    console.log(`${rows.length}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} vec=${vec} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
   }
   const summary = summarize(rows);
   writeFileSync(outFile.replace(/\.jsonl$/, ".summary.json"), JSON.stringify(summary, null, 2));

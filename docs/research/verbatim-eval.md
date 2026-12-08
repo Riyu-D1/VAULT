@@ -121,7 +121,13 @@ The published rows use `eval/amb/provider.py`, whose retrieval post-processing i
 
 ## Local feasibility observations
 
-A one-haystack prototype on the first DEV60 LongMemEval item used the real provider with `infer=True`, deterministic hashing vectors, and the recommended LongMemEval retrieval environment. Ingesting 45 sessions/449 turns took about 140 seconds on this Intel Mac and processed 1,345 jobs (1,334 succeeded, 11 quarantine failures later partly released/admitted by the provider's eval operator pass). Retrieval then took about 1.5 seconds and produced a 16k-token session pack. This means full DEV+HOLDOUT measurement is feasible only with parallel pre-ingestion or a lighter `infer=False` configuration; serial ingestion would take hours.
+A one-haystack prototype on a DEV60 LongMemEval item used the real provider with `infer=True`, deterministic hashing vectors, and the recommended LongMemEval retrieval environment. Ingesting 45 sessions/449 turns took about 140 seconds unloaded and processed 1,345 jobs (1,334 succeeded, 11 quarantine failures later partly released/admitted by the provider's eval operator pass). Retrieval then took about 1.5 seconds and produced a 16k-token session pack. A controlled `infer=False` repeat processed only 121 jobs yet produced the identical first 26 retrieved session ids; claim harvesting is therefore not needed for the v7 unit-lane retrieval path being measured here. Full DEV+HOLDOUT measurement still requires parallel pre-ingestion because `source_project` itself is CPU/SQLite heavy.
+
+## Local measurement snapshot (2026-12-08)
+
+Using the real verbatim engine through `bench/lib/verbatim_adapter.py`, the recommended LongMemEval retrieval recipe, `infer=False`, QX disabled, weak quarantines released by the eval operator, and strong quarantines left held, DEV60 retrieval recall-all@5 is **61.82%** (34/55 scored; recall-any 87.27%, recall-fraction 75.55%). By type: knowledge-update 100%, multi-session 41.67%, single-session-assistant 100%, single-session-preference 42.86%, single-session-user 100%, temporal-reasoning 33.33%. Provider retrieval p50 is 5.59s. This is not comparable to verbatim's published LLM QA accuracy: it is a local retrieval-recall measurement under the same harness used for VAULT. HOLDOUT pre-ingestion is still running at this checkpoint.
+
+VAULT's fresh transformer-backed baseline at the same checkpoint is DEV60 recall-all **98.18%** and HOLDOUT **80.85%**; the first kept verbatim-inspired semantic evidence-chain port reaches DEV **100%** and HOLDOUT **85.11%**.
 
 ## Porting candidates for VAULT
 

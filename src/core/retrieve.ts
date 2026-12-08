@@ -548,6 +548,45 @@ function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   return Math.max(Math.min(1, hits / 2), typedEpisodicEvidence(chunk, analysis));
 }
 
+
+/** Choose at most one semantically corroborated evidence-chain expansion.
+ * Verbatim propagates context across related evidence units instead of treating
+ * each session as an island. The conservative adaptation here requires three
+ * independent signals: a strong non-vector anchor, high chunk similarity to
+ * the anchor, and an independent top-vector vote for the neighbor under the
+ * original query. */
+function applySemanticEvidenceChain(db: EngramDB, pages: PageCandidate[]): void {
+  if (!db.hasVecTable() || pages.length < 3) return;
+  let best: { target: PageCandidate; anchor: PageCandidate; score: number } | null = null;
+  const anchors = pages.slice(0, 8).filter((p) => p.channels.some((c) => c !== "vec"));
+  for (let ai = 0; ai < anchors.length; ai++) {
+    const anchor = anchors[ai];
+    for (const seed of anchor.chunks.slice(0, 2)) {
+      const emb = db.db
+        .prepare("SELECT embedding FROM chunks_vec WHERE chunk_id=?")
+        .get(BigInt(seed.id)) as { embedding: Buffer } | undefined;
+      if (!emb) continue;
+      const rows = db.db
+        .prepare("SELECT chunk_id, distance FROM chunks_vec WHERE embedding MATCH ? AND k = 8")
+        .all(emb.embedding) as { chunk_id: number; distance: number }[];
+      for (const r of rows) {
+        const row = db.db.prepare("SELECT path FROM chunks WHERE id=?").get(r.chunk_id) as { path: string } | undefined;
+        if (!row || row.path === anchor.path) continue;
+        const target = pages.find((p) => p.path === row.path);
+        if (!target) continue;
+        const vr = target.ranks.vec;
+        const sim = 1 - r.distance;
+        if (vr === undefined || vr > 20 || sim < 0.78) continue;
+        const pairScore = sim - vr * 0.002 - ai * 0.002;
+        if (!best || pairScore > best.score) best = { target, anchor, score: pairScore };
+      }
+    }
+  }
+  if (best && best.target.final < best.anchor.final) {
+    best.target.final = best.anchor.final * 0.995;
+  }
+}
+
 async function packHits(
   db: EngramDB,
   query: string,
@@ -605,6 +644,7 @@ ${p.rep.text}`));
           p.final *= 1 + 0.48 * typedEpisodicEvidence(evidenceRep, analysis);
         }
       }
+      applySemanticEvidenceChain(db, pages);
       pages.sort((a, b) => b.final - a.final);
     }
   }
