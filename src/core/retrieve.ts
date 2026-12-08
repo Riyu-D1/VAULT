@@ -3,7 +3,7 @@ import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
 import { overlapsRange } from "./timeparse.js";
 import { memoryDigest } from "./digest.js";
-import { rerankPairs, rerankerEnabled, sigmoid } from "./rerank.js";
+import { rerankPairs, rerankerEnabled } from "./rerank.js";
 import {
   analyzeQuery,
   parseTemporalConstraint,
@@ -509,8 +509,21 @@ async function packHits(
 ${p.rep.text}`));
     if (scores && scores.length === top.length) {
       const maxFinal = Math.max(...top.map((p) => p.final), 1e-9);
+      // MS MARCO-style cross-encoder logits are query-dependent and frequently
+      // all negative on memory questions. A raw sigmoid then compresses every
+      // candidate to nearly zero, making the semantic signal almost irrelevant.
+      // Normalize within this query's candidate set instead; the pre-ranker
+      // remains a guard against amplification when the CE sees little real
+      // separation.
+      const minScore = Math.min(...scores);
+      const maxScore = Math.max(...scores);
+      const spread = maxScore - minScore;
       for (let i = 0; i < top.length; i++) {
-        top[i].final = 0.74 * sigmoid(scores[i]) + 0.26 * (top[i].final / maxFinal);
+        const ce = spread > 1e-6 ? (scores[i] - minScore) / spread : 0.5;
+        const constrained = analysis.type === "count" || analysis.type === "temporal" || analysis.type === "update";
+        const defaultWeight = constrained ? 0.15 : 0.55;
+        const ceWeight = Math.max(0, Math.min(1, Number(process.env.ENGRAM_CE_WEIGHT || defaultWeight)));
+        top[i].final = ceWeight * ce + (1 - ceWeight) * (top[i].final / maxFinal);
       }
       // Cross-encoders judge topical relevance, but not speaker attribution.
       // For user-action aggregation/temporal questions, preserve that missing
