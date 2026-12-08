@@ -28,10 +28,20 @@ import {
   newFromTemplate,
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
+import { entityProfile, listFacts, memoryStats, remember } from "../core/memory.js";
 
 export function createApp(idx: VaultIndexer) {
   const app = new Hono();
   const cfg = loadConfig(idx.vaultRoot);
+
+  type VaultEvent = { type: "progress" | "read" | "write" | "remember"; path?: string; at: string; [key: string]: unknown };
+  const eventClients = new Set<(event: VaultEvent) => void>();
+  const emitVaultEvent = (event: Partial<VaultEvent> & { type: VaultEvent["type"] }) => {
+    const full: VaultEvent = { ...event, at: new Date().toISOString() };
+    for (const send of eventClients) {
+      try { send(full); } catch { eventClients.delete(send); }
+    }
+  };
   // The server is local-first, but localhost is still a trust boundary: browsers
   // on the machine can otherwise coerce cross-origin requests into reading or
   // writing memory. Same-origin UI needs no CORS; explicit localhost origins are
@@ -41,7 +51,7 @@ export function createApp(idx: VaultIndexer) {
       if (!origin) return "";
       try {
         const u = new URL(origin);
-        return ["localhost", "127.0.0.1", "::1"].includes(u.hostname) ? origin : "";
+        return ["localhost", "127.0.0.1", "::1", "tauri.localhost"].includes(u.hostname) || u.protocol === "tauri:" || u.protocol === "vault:" ? origin : "";
       } catch {
         return "";
       }
@@ -102,19 +112,24 @@ export function createApp(idx: VaultIndexer) {
       return s ? c.json(s) : c.json({ error: "not found" }, 404);
     }
     const text = readNote(idx.vaultRoot, path);
+    if (text !== null) emitVaultEvent({ type: "read", path });
     return text === null ? c.json({ error: "not found" }, 404) : c.json({ path, content: text });
   });
 
   app.put("/api/notes/*", async (c) => {
     const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, ""));
     const { content } = await c.req.json();
-    return c.json(writeNote(idx, path, String(content ?? "")));
+    const result = writeNote(idx, path, String(content ?? ""));
+    emitVaultEvent({ type: "write", path });
+    return c.json(result);
   });
 
   app.post("/api/notes/*/append", async (c) => {
     const path = decodeURIComponent(c.req.path.replace(/^\/api\/notes\//, "").replace(/\/append$/, ""));
     const { content, heading } = await c.req.json();
-    return c.json(appendNote(idx, path, String(content ?? ""), heading));
+    const result = appendNote(idx, path, String(content ?? ""), heading);
+    emitVaultEvent({ type: "write", path });
+    return c.json(result);
   });
 
   // ---------- graph / entities / misc ----------
@@ -122,7 +137,26 @@ export function createApp(idx: VaultIndexer) {
     const links = idx.db.db
       .prepare("SELECT src_path, dst_path, kind FROM links WHERE dst_path IS NOT NULL")
       .all() as { src_path: string; dst_path: string; kind: string }[];
-    const nodes = idx.db.allFiles().map((f) => ({ id: f.path, title: f.title }));
+    const tagRows = idx.db.db.prepare("SELECT path, tag FROM tags").all() as { path: string; tag: string }[];
+    const tagsByPath = new Map<string, string[]>();
+    for (const row of tagRows) tagsByPath.set(row.path, [...(tagsByPath.get(row.path) ?? []), row.tag]);
+    const dateRows = idx.db.db
+      .prepare("SELECT DISTINCT c.path, f.date FROM facts f JOIN chunks c ON c.id=f.chunk_id WHERE f.date != ''")
+      .all() as { path: string; date: string }[];
+    const datesByPath = new Map<string, string[]>();
+    for (const row of dateRows) {
+      const list = datesByPath.get(row.path) ?? [];
+      if (!list.includes(row.date)) list.push(row.date);
+      datesByPath.set(row.path, list);
+    }
+    const nodes = idx.db.allFiles().map((f) => ({
+      id: f.path,
+      title: f.title,
+      tags: tagsByPath.get(f.path) ?? [],
+      dates: (datesByPath.get(f.path) ?? (f.created ? [f.created] : [])).sort(),
+      created: f.created,
+      modified: f.modified,
+    }));
     return c.json({ nodes, edges: links.map((l) => ({ from: l.src_path, to: l.dst_path, kind: l.kind })) });
   });
 
@@ -141,6 +175,28 @@ export function createApp(idx: VaultIndexer) {
   });
   app.get("/api/stats", (c) => c.json(idx.db.stats()));
 
+  // Memory inspector / durable memory writes. Markdown remains canonical;
+  // these endpoints expose the derived fact layer plus its provenance.
+  app.get("/api/memory/facts", (c) =>
+    c.json(
+      listFacts(idx.db, {
+        entity: c.req.query("entity") || undefined,
+        status: c.req.query("status") || undefined,
+        limit: Number(c.req.query("limit")) || 150,
+      })
+    )
+  );
+  app.get("/api/memory/stats", (c) => c.json(memoryStats(idx.db)));
+  app.get("/api/memory/entity/:entity", (c) => c.json(entityProfile(idx.db, c.req.param("entity"))));
+  app.post("/api/memory/remember", async (c) => {
+    const { content, date } = await c.req.json();
+    const text = String(content ?? "").trim();
+    if (!text) return c.json({ error: "content is required" }, 400);
+    const result = remember(idx, text, date ? String(date) : undefined);
+    emitVaultEvent({ type: "remember", path: result.path });
+    return c.json(result);
+  });
+
   app.post("/api/reindex", async (c) => {
     const stats = await idx.scan();
     return c.json(stats);
@@ -148,14 +204,21 @@ export function createApp(idx: VaultIndexer) {
 
   // SSE: index progress
   app.get("/api/events", (c) => {
+    const encoder = new TextEncoder();
+    let clientSend: ((event: VaultEvent) => void) | null = null;
     const stream = new ReadableStream({
       start(controller) {
-        idx.onProgress = (s) => {
-          controller.enqueue(`data: ${JSON.stringify(s)}\n\n`);
+        const send = (event: VaultEvent) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
+        clientSend = send;
+        eventClients.add(send);
+        idx.onProgress = (s) => emitVaultEvent({ type: "progress", ...s });
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "progress", at: new Date().toISOString() })}\n\n`));
       },
       cancel() {
-        idx.onProgress = null;
+        if (clientSend) eventClients.delete(clientSend);
+        if (!eventClients.size) idx.onProgress = null;
       },
     });
     return new Response(stream, {

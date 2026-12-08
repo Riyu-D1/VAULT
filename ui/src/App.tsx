@@ -1,684 +1,539 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { api, type SearchHit, type Outline, type Related, type Stats, type Graph, type MemoryFact } from "./api";
-import { createRenderer, stripFrontmatter, parseFrontmatter } from "./md";
-import { StoreProvider, useStore } from "./store";
-import { Editor } from "./cm";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { motion } from "motion/react";
+import {
+  Brain,
+  Clock3,
+  Command,
+  Database,
+  FileText,
+  Import,
+  Network,
+  Plus,
+  Settings,
+} from "lucide-react";
+import { api, apiBase, setApiBase } from "./api";
+import { desktop, isTauri } from "./desktop";
+import {
+  demoContents,
+  demoFacts,
+  demoGraph,
+  demoHits,
+  demoMemoryStats,
+  demoNotes,
+  demoRecall,
+  demoStats,
+  demoTimeline,
+} from "./demo";
+import type {
+  DesktopState,
+  GraphData,
+  MemoryFact,
+  MemoryStats,
+  Outline,
+  RecallResult,
+  Related,
+  Stats,
+  Theme,
+  TimelineItem,
+  View,
+} from "./types";
+import { NotesView } from "./NotesView";
+import { GraphView } from "./GraphView";
+import { TimelineView } from "./TimelineView";
+import { MemoryInspector } from "./MemoryInspector";
+import { ImportView } from "./ImportView";
+import { SettingsView } from "./SettingsView";
+import { CommandPalette } from "./CommandPalette";
+import { Button, ProgressBar } from "./components";
+import { baseName } from "./utils";
 
-const md = createRenderer();
+const navItems: { id: View; label: string; icon: ReactNode; key: string }[] = [
+  { id: "notes", label: "Notes", icon: <FileText size={19} />, key: "1" },
+  { id: "graph", label: "Graph", icon: <Network size={19} />, key: "2" },
+  { id: "timeline", label: "Timeline", icon: <Clock3 size={19} />, key: "3" },
+  { id: "inspector", label: "Inspector", icon: <Brain size={19} />, key: "4" },
+  { id: "import", label: "Import", icon: <Import size={19} />, key: "5" },
+];
 
-// ---------------- helpers ----------------
-
-function useDebounce<T>(v: T, ms: number): T {
-  const [d, setD] = useState(v);
-  useEffect(() => {
-    const t = setTimeout(() => setD(v), ms);
-    return () => clearTimeout(t);
-  }, [v, ms]);
-  return d;
+function outlineFromMarkdown(path: string, content: string): Outline {
+  const headings: { path: string; lines: string }[] = [];
+  const lines = content.split("\n");
+  const stack: string[] = [];
+  lines.forEach((line, i) => {
+    const m = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (!m) return;
+    const level = m[1].length;
+    stack.length = Math.max(0, level - 1);
+    stack[level - 1] = m[2].trim();
+    headings.push({ path: stack.slice(0, level).join(" > "), lines: `${i + 1}-${i + 1}` });
+  });
+  const links = [...content.matchAll(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g)].map((m) => m[1].trim());
+  const fmTags = content.match(/^tags:\s*\[([^\]]+)\]/m)?.[1].split(",").map((s) => s.trim()).filter(Boolean) ?? [];
+  const inlineTags = [...content.matchAll(/(?:^|\s)#([A-Za-z0-9_/-]{2,64})/g)].map((m) => m[1]);
+  const date = content.match(/^date:\s*([0-9-]{10})/m)?.[1];
+  return {
+    title: baseName(path),
+    headings,
+    links: [...new Set(links)],
+    tags: [...new Set([...fmTags, ...inlineTags])],
+    dates: date ? [date] : [],
+  };
 }
 
-const base = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
+function relatedFromGraph(path: string, graph: GraphData): Related {
+  const stem = path.replace(/\.md$/i, "");
+  return {
+    backlinks: graph.edges.filter((e) => e.to === path || e.to === stem).map((e) => e.from).filter((v, i, a) => a.indexOf(v) === i),
+    outlinks: graph.edges.filter((e) => e.from === path).map((e) => e.to).filter((v, i, a) => a.indexOf(v) === i),
+    similar: [],
+  };
+}
 
-// ---------------- left sidebar ----------------
-
-function FileTree({ onOpen, refresh }: { onOpen: (p: string) => void; refresh: () => void }) {
-  const { state, dispatch } = useStore();
-  const [filter, setFilter] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  interface Node { name: string; path?: string; children: Record<string, Node> }
-  const tree = useMemo(() => {
-    const root: Record<string, Node> = {};
-    for (const p of state.notes) {
-      if (filter && !p.toLowerCase().includes(filter.toLowerCase())) continue;
-      const parts = p.split("/");
-      let node = root;
-      for (let i = 0; i < parts.length - 1; i++) {
-        node = (node[parts[i]] ??= { name: parts[i], children: {} }).children;
-      }
-      node[parts[parts.length - 1]] = { name: parts[parts.length - 1], path: p, children: {} };
-    }
-    return root;
-  }, [state.notes, filter]);
-
-  const render = (n: Record<string, Node>, depth = 0): React.ReactNode =>
-    Object.values(n)
-      .sort((a, b) => (a.path ? 1 : 0) - (b.path ? 1 : 0) || a.name.localeCompare(b.name))
-      .map((n) =>
-        n.path ? (
-          <div
-            key={n.path}
-            className={`file ${state.current === n.path ? "active" : ""}`}
-            style={{ paddingLeft: 10 + depth * 14 }}
-            onClick={() => onOpen(n.path!)}
-          >
-            {base(n.path)}
-          </div>
-        ) : (
-          <div key={n.name}>
-            <div
-              className="folder"
-              style={{ paddingLeft: 10 + depth * 14 }}
-              onClick={() =>
-                setCollapsed((c) => {
-                  const s = new Set(c);
-                  s.has(n.name + depth) ? s.delete(n.name + depth) : s.add(n.name + depth);
-                  return s;
-                })
-              }
-            >
-              {collapsed.has(n.name + depth) ? "▸" : "▾"} {n.name}
-            </div>
-            {!collapsed.has(n.name + depth) && render(n.children, depth + 1)}
-          </div>
-        )
-      );
-
+function Welcome({ onChoose, loading }: { onChoose: () => void; loading: boolean }) {
   return (
-    <div className="side-body">
-      <input
-        className="filter"
-        placeholder="Filter files…"
-        value={filter}
-        onChange={(e) => setFilter(e.target.value)}
-      />
-      <button className="new-note" onClick={newNote}>+ New note</button>
-      <button className="new-note" onClick={async () => { const d = await api.daily(); open(d.path); }}>
-        ⌘ Daily note
-      </button>
-      {render(tree)}
-    </div>
-  );
-
-  async function newNote() {
-    const name = prompt("Note name (no .md):");
-    if (!name) return;
-    await api.write(`${name}.md`, `---\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${name.split("/").pop()}\n\n`);
-    refresh();
-    onOpen(`${name}.md`);
-  }
-
-  function open(p: string) { onOpen(p); }
-}
-
-function SearchPanel({ onOpen }: { onOpen: (p: string) => void }) {
-  const [q, setQ] = useState("");
-  const dq = useDebounce(q, 250);
-  const [hits, setHits] = useState<SearchHit[]>([]);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!dq.trim()) return setHits([]);
-    setBusy(true);
-    api.search(dq).then(setHits).catch(() => setHits([])).finally(() => setBusy(false));
-  }, [dq]);
-  return (
-    <div className="side-body">
-      <input className="filter" placeholder="Semantic + full-text search…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
-      {busy && <div className="hint">searching…</div>}
-      {hits.map((h, i) => (
-        <div key={i} className="hit" onClick={() => onOpen(h.path)}>
-          <div className="hit-path">{h.path}{h.heading ? ` › ${h.heading.split(" > ").pop()}` : ""}</div>
-          <div className="hit-snip">{h.snippet.replace(/\n+/g, " ").slice(0, 140)}</div>
-          <div className="hit-meta">{h.channels.join("+")}{h.dates[0] ? ` · ${h.dates[0]}` : ""}</div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function TagsPanel({ onTag }: { onTag: (t: string) => void }) {
-  const [tags, setTags] = useState<{ tag: string; n: number }[]>([]);
-  useEffect(() => { api.tags().then(setTags); }, []);
-  return (
-    <div className="side-body">
-      {tags.map((t) => (
-        <div key={t.tag} className="tag-row" onClick={() => onTag(t.tag)}>
-          #{t.tag} <span className="muted">{t.n}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function MemoryPanel({ onOpen }: { onOpen: (p: string) => void }) {
-  const [facts, setFacts] = useState<MemoryFact[]>([]);
-  const [stats, setStats] = useState<{ facts: number; activeFacts: number; supersededFacts: number; observations: number } | null>(null);
-  const [entity, setEntity] = useState("");
-  const [status, setStatus] = useState("active");
-  const [draft, setDraft] = useState("");
-  const load = useCallback(() => {
-    api.memoryFacts(entity || undefined, status || undefined).then(setFacts).catch(() => setFacts([]));
-    api.memoryStats().then(setStats).catch(() => {});
-  }, [entity, status]);
-  useEffect(load, [load]);
-  return (
-    <div className="side-body">
-      <h4>Memory</h4>
-      {stats && (
-        <div className="memory-card">
-          <div><b>{stats.activeFacts}</b> active facts</div>
-          <div className="muted">{stats.supersededFacts} superseded · {stats.observations} observations</div>
-        </div>
-      )}
-      <textarea className="memory-input" placeholder="Remember a durable fact…" value={draft} onChange={(e) => setDraft(e.target.value)} />
-      <button className="new-note" onClick={async () => {
-        if (!draft.trim()) return;
-        await api.remember(draft.trim());
-        setDraft("");
-        load();
-      }}>Remember</button>
-      <input className="filter" placeholder="Filter by entity or object…" value={entity} onChange={(e) => setEntity(e.target.value)} />
-      <div className="memory-tabs">
-        {[["active","Active"],["superseded","Superseded"],["","All"]].map(([v,label]) => (
-          <button key={v || "all"} className={status===v?"on":""} onClick={() => setStatus(v)}>{label}</button>
-        ))}
-      </div>
-      {facts.map((f) => (
-        <div key={f.id} className={`memory-fact ${f.status}`} onClick={() => onOpen(f.path)}>
-          <div className="memory-fact-main">{f.predicate.replace(/^favorite:/, "favorite ").replace(/_/g, " ")} <b>{f.object}</b></div>
-          <div className="hit-snip">{f.text}</div>
-          <div className="hit-meta">{f.date} · {f.status} · {Math.round(f.confidence*100)}% · {f.path}</div>
-        </div>
-      ))}
-      {!facts.length && <div className="hint">No matching memories yet.</div>}
-    </div>
-  );
-}
-
-// ---------------- graph ----------------
-
-function GraphView({ onOpen }: { onOpen: (p: string) => void }) {
-  const { state } = useStore();
-  const [graph, setGraph] = useState<Graph | null>(null);
-  const [local, setLocal] = useState<string | null>(null);
-  const [depth, setDepth] = useState(1);
-  const [query, setQuery] = useState("");
-  const [hideOrphans, setHideOrphans] = useState(true);
-  useEffect(() => { api.graph().then(setGraph); }, []);
-  useEffect(() => { setLocal(state.current); }, [state.current]);
-
-  const { nodes, edges, totalNodes } = useMemo(() => {
-    if (!graph) return { nodes: [], edges: [], totalNodes: 0 };
-    let keep = new Set(graph.nodes.map((n) => n.id));
-    if (local) {
-      keep = new Set([local]);
-      let frontier = [local];
-      for (let d = 0; d < depth; d++) {
-        const next: string[] = [];
-        for (const e of graph.edges) {
-          if (frontier.includes(e.from) && !keep.has(e.to)) { keep.add(e.to); next.push(e.to); }
-          if (frontier.includes(e.to) && !keep.has(e.from)) { keep.add(e.from); next.push(e.from); }
-        }
-        frontier = next;
-      }
-    }
-    if (query.trim()) {
-      const q = query.toLowerCase();
-      const direct = graph.nodes.filter((n) => n.title.toLowerCase().includes(q) || n.id.toLowerCase().includes(q)).map((n) => n.id);
-      const focused = new Set(direct);
-      for (const e of graph.edges) {
-        if (direct.includes(e.from)) focused.add(e.to);
-        if (direct.includes(e.to)) focused.add(e.from);
-      }
-      keep = new Set([...keep].filter((id) => focused.has(id)));
-    }
-    const degree = new Map<string, number>();
-    for (const e of graph.edges) {
-      degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
-      degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
-    }
-    if (hideOrphans) keep = new Set([...keep].filter((id) => (degree.get(id) ?? 0) > 0 || id === local));
-    // Cap the interactive simulation and prefer hubs; Canvas 2D O(n²) physics is
-    // intentionally not presented as a 50k-node global layout.
-    const ranked = graph.nodes
-      .filter((n) => keep.has(n.id))
-      .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.title.localeCompare(b.title));
-    const limited = new Set(ranked.slice(0, 260).map((n) => n.id));
-    const nodes = ranked.filter((n) => limited.has(n.id));
-    const edges = graph.edges.filter((e) => limited.has(e.from) && limited.has(e.to));
-    return { nodes, edges, totalNodes: graph.nodes.length };
-  }, [graph, local, depth, query, hideOrphans]);
-
-  return (
-    <div className="graph-wrap">
-      <div className="graph-bar">
-        <button onClick={() => setLocal(null)} className={local ? "" : "on"}>Global</button>
-        <button onClick={() => setLocal(state.current)} disabled={!state.current} className={local ? "on" : ""}>Local</button>
-        <button onClick={() => setDepth(1)} className={depth===1?"on":""}>1 hop</button>
-        <button onClick={() => setDepth(2)} className={depth===2?"on":""}>2 hops</button>
-        <label className="graph-check"><input type="checkbox" checked={hideOrphans} onChange={(e) => setHideOrphans(e.target.checked)} /> hide orphans</label>
-        <input className="graph-filter" placeholder="Focus note…" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <span className="muted">{nodes.length}/{totalNodes} notes · {edges.length} links</span>
-      </div>
-      <ForceGraph nodes={nodes} edges={edges} current={local} onOpen={onOpen} />
-    </div>
-  );
-}
-
-interface GNode { id: string; title: string; x: number; y: number; vx: number; vy: number }
-
-function ForceGraph({ nodes, edges, current, onOpen }: { nodes: Graph["nodes"]; edges: Graph["edges"]; current: string | null; onOpen: (p: string) => void }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current!;
-    // canvas is flex-sized by CSS; bitmap follows its own laid-out size
-    const W = Math.max(200, canvas.clientWidth);
-    const H = Math.max(200, canvas.clientHeight);
-    const dpr = devicePixelRatio || 1;
-    canvas.width = W * dpr;
-    canvas.height = H * dpr;
-    const ctx = canvas.getContext("2d")!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const cx = W / 2, cy = H / 2;
-    const spawn = Math.min(W, H) * 0.35;
-    const gnodes: GNode[] = nodes.map((n, i) => ({
-      ...n,
-      x: cx + spawn * Math.cos((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
-      y: cy + spawn * Math.sin((i / nodes.length) * 2 * Math.PI) + Math.random() * 30,
-      vx: 0, vy: 0,
-    }));
-    const idx = new Map(gnodes.map((n, i) => [n.id, i]));
-    const degree = new Map<string, number>();
-    for (const e of edges) {
-      degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
-      degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
-    }
-    const palette = ["#7aa2f7", "#9ece6a", "#e0af68", "#bb9af7", "#7dcfff", "#f7768e"];
-    const rootOf = (id: string) => id.split("/")[0] || "root";
-    const roots = [...new Set(gnodes.map((n) => rootOf(n.id)))];
-    const colorOf = (id: string) => palette[Math.max(0, roots.indexOf(rootOf(id))) % palette.length];
-    let raf = 0;
-    const styles = getComputedStyle(canvas);
-    const cEdge = styles.getPropertyValue("--edge") || "#555";
-    const cNode = styles.getPropertyValue("--node") || "#61afef";
-    const cText = styles.getPropertyValue("--text") || "#ddd";
-    const draw = () => {
-      ctx.clearRect(0, 0, W, H);
-      ctx.strokeStyle = cEdge;
-      ctx.lineWidth = 1;
-      for (const e of edges) {
-        const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
-        if (!a || !b) continue;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-      }
-      ctx.font = "10px -apple-system, sans-serif";
-      for (const n of gnodes) {
-        const isCur = n.id === current;
-        const deg = degree.get(n.id) ?? 0;
-        ctx.fillStyle = isCur ? "#e06c75" : colorOf(n.id);
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, isCur ? 7 : Math.min(8, 3.5 + Math.sqrt(deg)), 0, 2 * Math.PI);
-        ctx.fill();
-        if (gnodes.length < 90 || deg > 2 || isCur) {
-          ctx.fillStyle = cText;
-          ctx.fillText(n.title.slice(0, 24), n.x + 8, n.y + 4);
-        }
-      }
-    };
-    const step = () => {
-      for (const a of gnodes) {
-        for (const b of gnodes) {
-          if (a === b) continue;
-          const dx = a.x - b.x, dy = a.y - b.y;
-          const d2 = Math.max(dx * dx + dy * dy, 400);
-          const f = Math.min(900 / d2, 0.35);
-          a.vx += (dx / Math.sqrt(d2)) * f;
-          a.vy += (dy / Math.sqrt(d2)) * f;
-        }
-        a.vx += (cx - a.x) * 0.0006;
-        a.vy += (cy - a.y) * 0.0006;
-      }
-      for (const e of edges) {
-        const a = gnodes[idx.get(e.from)!], b = gnodes[idx.get(e.to)!];
-        if (!a || !b) continue;
-        const dx = b.x - a.x, dy = b.y - a.y;
-        const d = Math.sqrt(dx * dx + dy * dy) || 1;
-        // normalized direction × spring magnitude — otherwise ±700px offsets
-        // inject hundreds of px/frame of velocity and the sim explodes to NaN
-        const f = (d - 120) * 0.002;
-        a.vx += (dx / d) * f; a.vy += (dy / d) * f;
-        b.vx -= (dx / d) * f; b.vy -= (dy / d) * f;
-      }
-      for (const n of gnodes) {
-        n.vx *= 0.86; n.vy *= 0.86;
-        n.x += n.vx; n.y += n.vy;
-      }
-      draw();
-      raf = requestAnimationFrame(step);
-    };
-    step();
-    const click = (e: MouseEvent) => {
-      const r = canvas.getBoundingClientRect();
-      const x = e.clientX - r.left;
-      const y = e.clientY - r.top;
-      let best: GNode | null = null, bd = 30;
-      for (const n of gnodes) {
-        const d = Math.hypot(n.x - x, n.y - y);
-        if (d < bd) { bd = d; best = n; }
-      }
-      if (best) onOpen(best.id);
-    };
-    canvas.addEventListener("click", click);
-    return () => { cancelAnimationFrame(raf); canvas.removeEventListener("click", click); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes, edges, current]);
-
-  return <canvas ref={canvasRef} className="graph-canvas" />;
-}
-
-// ---------------- right panels ----------------
-
-function BacklinksPanel({ onOpen }: { onOpen: (p: string) => void }) {
-  const { state } = useStore();
-  const [rel, setRel] = useState<Related | null>(null);
-  useEffect(() => {
-    if (state.current) api.related(state.current).then(setRel).catch(() => setRel(null));
-  }, [state.current]);
-  if (!state.current) return <div className="hint">open a note</div>;
-  return (
-    <div className="side-body">
-      <h4>Backlinks</h4>
-      {rel?.backlinks.length ? rel.backlinks.map((b) => (
-        <div key={b} className="file" onClick={() => onOpen(b)}>{base(b)}</div>
-      )) : <div className="hint">none</div>}
-      <h4>Outlinks</h4>
-      {rel?.outlinks.map((o) => (
-        <div key={o} className="file" onClick={() => onOpen(o.endsWith(".md") ? o : `${o}.md`)}>{base(o)}</div>
-      ))}
-      <h4>Similar notes</h4>
-      {rel?.similar.length ? rel.similar.map((s) => (
-        <div key={s.path} className="file" onClick={() => onOpen(s.path)}>
-          {base(s.path)} <span className="muted">{s.score.toFixed(2)}</span>
-        </div>
-      )) : <div className="hint">needs embeddings</div>}
-    </div>
-  );
-}
-
-function OutlinePanel() {
-  const { state, dispatch } = useStore();
-  const [o, setO] = useState<Outline | null>(null);
-  useEffect(() => {
-    if (state.current) api.outline(state.current).then(setO).catch(() => setO(null));
-  }, [state.current]);
-  if (!o) return <div className="hint">open a note</div>;
-  return (
-    <div className="side-body">
-      <h4>{o.title}</h4>
-      {o.headings.map((h, i) => (
-        <div key={i} className="outline-item" style={{ paddingLeft: 6 + h.path.split(" > ").length * 10 }}>
-          {h.path.split(" > ").pop()} <span className="muted">{h.lines}</span>
-        </div>
-      ))}
-      <h4>Tags</h4>
-      <div>{o.tags.map((t) => <span key={t} className="tag-chip" onClick={() => dispatch({ type: "pane", pane: "search" })}>#{t}</span>)}</div>
-      <h4>Dates</h4>
-      <div className="muted">{o.dates.join(" · ") || "—"}</div>
-    </div>
-  );
-}
-
-function PropertiesPanel() {
-  const { state } = useStore();
-  const fm = parseFrontmatter(state.content);
-  if (!fm) return <div className="hint">no frontmatter</div>;
-  return (
-    <div className="side-body">
-      {Object.entries(fm).map(([k, v]) => (
-        <div key={k} className="prop-row">
-          <span className="prop-key">{k}</span>
-          <span className="prop-val">{Array.isArray(v) ? v.join(", ") : String(v)}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ---------------- AI panel ----------------
-
-function AIPanel({ onOpen }: { onOpen: (p: string) => void }) {
-  const [q, setQ] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ context: string; tokensUsed: number; hits: SearchHit[] } | null>(null);
-  const [entity, setEntity] = useState("");
-  const [tl, setTl] = useState<{ date: string; path: string; text: string }[] | null>(null);
-  return (
-    <div className="side-body">
-      <h4>Ask the vault</h4>
-      <input className="filter" placeholder="What do I know about…" value={q} onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && run()} />
-      <button className="new-note" onClick={run} disabled={busy}>{busy ? "…" : "Recall"}</button>
-      {result && (
-        <div className="ai-result">
-          <div className="muted">{result.tokensUsed} tokens · {result.hits.length} sources</div>
-          <pre className="ai-ctx">{result.context}</pre>
-        </div>
-      )}
-      <h4>Entity timeline</h4>
-      <input className="filter" placeholder="entity (e.g. Alice Chen)" value={entity} onChange={(e) => setEntity(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && api.timeline(entity).then(setTl)} />
-      {tl && (
-        <div className="ai-result">
-          {tl.map((t, i) => (
-            <div key={i} className="tl-row" onClick={() => onOpen(t.path)}>
-              <span className="muted">{t.date}</span> {t.path.split("/").pop()!.replace(".md", "")}
-              <div className="hit-snip">{t.text.slice(0, 120)}</div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-  async function run() {
-    setBusy(true);
-    try { setResult(await api.recall(q)); } finally { setBusy(false); }
-  }
-}
-
-// ---------------- command palette ----------------
-
-function Palette({ onOpen, refresh }: { onOpen: (p: string) => void; refresh: () => void }) {
-  const { state, dispatch } = useStore();
-  const [q, setQ] = useState("");
-  const commands = useMemo(
-    () => [
-      { name: "Open daily note", run: async () => open((await api.daily()).path) },
-      { name: "New note…", run: () => dispatch({ type: "pane", pane: "files" }) },
-      { name: "Toggle preview", run: () => dispatch({ type: "togglePreview" }) },
-      { name: "Toggle theme", run: () => dispatch({ type: "theme", theme: state.theme === "dark" ? "light" : "dark" }) },
-      { name: "Rebuild index", run: async () => { await api.reindex(); refresh(); } },
-      { name: "Graph view", run: () => dispatch({ type: "pane", pane: "graph" }) },
-      ...state.notes.map((p) => ({ name: `Open ${p}`, run: () => onOpen(p) })),
-    ],
-    [state.notes, state.theme, dispatch, onOpen, refresh]
-  );
-  const filtered = useMemo(
-    () => (q ? commands.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())) : commands.slice(0, 30)),
-    [q, commands]
-  );
-  if (!state.paletteOpen) return null;
-  return (
-    <div className="palette-backdrop" onClick={() => dispatch({ type: "palette", open: false })}>
-      <div className="palette" onClick={(e) => e.stopPropagation()}>
-        <input autoFocus placeholder="Type a command or note name…" value={q} onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") dispatch({ type: "palette", open: false });
-            if (e.key === "Enter" && filtered[0]) { filtered[0].run(); dispatch({ type: "palette", open: false }); }
-          }} />
-        <div className="palette-list">
-          {filtered.slice(0, 12).map((c, i) => (
-            <div key={i} className="palette-item" onClick={() => { c.run(); dispatch({ type: "palette", open: false }); }}>
-              {c.name}
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ---------------- preview ----------------
-
-function Preview({ content, onOpen }: { content: string; onOpen: (p: string) => void }) {
-  const html = useMemo(() => md.render(stripFrontmatter(content)), [content]);
-  const fm = parseFrontmatter(content);
-  return (
-    <div className="preview" onClick={(e) => {
-      const a = (e.target as HTMLElement).closest("a.wikilink") as HTMLElement | null;
-      if (a) {
-        e.preventDefault();
-        onOpen(decodeURIComponent(a.dataset.note || "") + ".md");
-      }
-    }}>
-      {fm && Object.keys(fm).length > 0 && (
-        <div className="fm-card">
-          {Object.entries(fm).map(([k, v]) => (
-            <div key={k} className="fm-row"><span>{k}</span><span>{Array.isArray(v) ? v.join(", ") : String(v)}</span></div>
-          ))}
-        </div>
-      )}
-      <div dangerouslySetInnerHTML={{ __html: html }} />
-    </div>
-  );
-}
-
-// ---------------- main ----------------
-
-function Main() {
-  const { state, dispatch } = useStore();
-  const [stats, setStats] = useState<Stats | null>(null);
-
-  const refreshNotes = useCallback(() => {
-    api.notes().then((r) => dispatch({ type: "notes", notes: r.notes }));
-  }, [dispatch]);
-
-  const open = useCallback(async (path: string) => {
-    const p = path.endsWith(".md") ? path : `${path}.md`;
-    try {
-      const n = await api.note(p);
-      dispatch({ type: "open", path: p, content: n.content });
-    } catch {
-      // create-on-open (Obsidian behavior for unresolved links)
-      const title = base(p);
-      await api.write(p, `# ${title}\n\n`);
-      refreshNotes();
-      const n = await api.note(p);
-      dispatch({ type: "open", path: p, content: n.content });
-    }
-  }, [dispatch, refreshNotes]);
-
-  const save = useCallback(async () => {
-    if (!state.current || state.saved) return;
-    await api.write(state.current, state.content);
-    dispatch({ type: "saved" });
-  }, [state.current, state.content, state.saved, dispatch]);
-
-  // autosave (debounced 1.5s)
-  const deb = useDebounce(state.content, 1500);
-  useEffect(() => { if (!state.saved) void save(); }, [deb]); // eslint-disable-line
-
-  useEffect(() => {
-    refreshNotes();
-    api.stats().then(setStats);
-    const t = setInterval(() => api.stats().then(setStats).catch(() => {}), 10_000);
-    const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key === "k") { e.preventDefault(); dispatch({ type: "palette", open: true }); }
-      if (mod && e.key === "p" && e.shiftKey === false && (e.target as HTMLElement).tagName !== "INPUT") { /* Cmd-P quick switch = palette too */ }
-      if (e.key === "Escape") dispatch({ type: "palette", open: false });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("keydown", onKey); clearInterval(t); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const icon = (p: typeof state.pane, ch: string, title: string) => (
-    <button key={p} className={`abar ${state.pane === p ? "on" : ""}`} title={title}
-      onClick={() => dispatch({ type: "pane", pane: p })}>{ch}</button>
-  );
-
-  return (
-    <div className={`app ${state.theme}`}>
-      <div className="activity">
-        {icon("files", "📄", "Files")}
-        {icon("search", "🔎", "Search")}
-        {icon("tags", "#", "Tags")}
-        {icon("graph", "◉", "Graph")}
-        {icon("ai", "✦", "Ask / AI")}
-        {icon("memory", "◆", "Memory")}
-        <div className="spacer" />
-        <button className="abar" title="Toggle theme" onClick={() => dispatch({ type: "theme", theme: state.theme === "dark" ? "light" : "dark" })}>
-          {state.theme === "dark" ? "☀" : "☾"}
-        </button>
-        <button className="abar" title="Command palette (⌘K)" onClick={() => dispatch({ type: "palette", open: true })}>⌘</button>
-      </div>
-
-      <div className="sidebar">
-        {state.pane === "search" && <SearchPanel onOpen={open} />}
-        {state.pane === "tags" && <TagsPanel onTag={(t) => { dispatch({ type: "pane", pane: "search" }); }} />}
-        {state.pane === "ai" && <AIPanel onOpen={open} />}
-        {state.pane === "memory" && <MemoryPanel onOpen={open} />}
-        {(state.pane === "files" || state.pane === "graph") && <FileTree onOpen={open} refresh={refreshNotes} />}
-      </div>
-
-      {state.pane === "graph" ? (
-        <div className="main"><GraphView onOpen={open} /></div>
-      ) : (
-      <div className="main">
-        {state.current ? (
-          <>
-            <div className="tabbar">
-              <span className="tab-title">{base(state.current)}{!state.saved ? " ●" : ""}</span>
-              <div className="spacer" />
-              <button onClick={() => dispatch({ type: "togglePreview" })}>{state.preview ? "Hide preview" : "Preview"}</button>
-              <button onClick={save}>Save ⌘S</button>
-            </div>
-            <div className="editor-wrap">
-              <div className="editor-col" style={{ width: state.preview ? "50%" : "100%" }}>
-                <Editor initial={state.content} notes={state.notes} dark={state.theme === "dark"}
-                  onChange={(t) => dispatch({ type: "edit", content: t })} onSave={save} onOpenNote={open} />
-              </div>
-              {state.preview && <div className="editor-col"><Preview content={state.content} onOpen={open} /></div>}
-            </div>
-          </>
-        ) : (
-          <div className="welcome">
-            <h1>Engram</h1>
-            <p>Local-first knowledge base + agent memory.</p>
-            <p className="muted">⌘K command palette · open or create a note from the sidebar</p>
-          </div>
-        )}
-      </div>
-      )}
-
-      <div className="rightbar">
-        <div className="rtabs">
-          {(["backlinks", "outline", "memory", "properties"] as const).map((p) => (
-            <button key={p} className={state.rightPane === p ? "on" : ""}
-              onClick={() => dispatch({ type: "right", pane: p })}>{p[0].toUpperCase() + p.slice(1)}</button>
-          ))}
-        </div>
-        {state.rightPane === "backlinks" && <BacklinksPanel onOpen={open} />}
-        {state.rightPane === "outline" && <OutlinePanel />}
-        {state.rightPane === "memory" && <MemoryPanel onOpen={open} />}
-        {state.rightPane === "properties" && <PropertiesPanel />}
-      </div>
-
-      <div className="statusbar">
-        <span>{state.current ?? "no note"}</span>
-        <span className="spacer" />
-        {stats && <span>{stats.files} notes · {stats.chunks} chunks · {stats.embedded} embedded · {stats.links} links</span>}
-      </div>
-
-      <Palette onOpen={open} refresh={refreshNotes} />
+    <div className="welcome-screen" data-testid="welcome-screen">
+      <motion.div className="welcome-card" initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}>
+        <div className="brand-mark"><Database size={27} strokeWidth={1.6} /></div>
+        <h1>VAULT</h1>
+        <p className="welcome-copy">Choose the folder where your memory will live.</p>
+        <Button variant="primary" size="lg" onClick={onChoose} disabled={loading}><Plus size={17} /> Choose folder</Button>
+      </motion.div>
     </div>
   );
 }
 
 export default function App() {
+  const params = new URLSearchParams(window.location.search);
+  const forceDemo = params.get("demo") === "1" || params.get("screenshots") === "1";
+  const forceWelcome = params.get("welcome") === "1";
+  const forcedTheme = params.get("theme");
+  const [systemTheme, setSystemTheme] = useState<Theme>(() => window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  const theme: Theme = forcedTheme === "light" || forcedTheme === "dark" ? forcedTheme : systemTheme;
+  const [view, setView] = useState<View>((params.get("view") as View) || "notes");
+  const [notes, setNotes] = useState<string[]>(forceDemo ? demoNotes : []);
+  const [graph, setGraph] = useState<GraphData>(forceDemo ? demoGraph : { nodes: [], edges: [] });
+  const [stats, setStats] = useState<Stats | null>(forceDemo ? demoStats : null);
+  const [facts, setFacts] = useState<MemoryFact[]>(forceDemo ? demoFacts : []);
+  const [memoryStats, setMemoryStats] = useState<MemoryStats | null>(forceDemo ? demoMemoryStats : null);
+  const [current, setCurrent] = useState<string | null>(forceDemo ? "Projects/Apollo.md" : null);
+  const [content, setContent] = useState(forceDemo ? demoContents["Projects/Apollo.md"] : "");
+  const [saved, setSaved] = useState(true);
+  const [outline, setOutline] = useState<Outline | null>(forceDemo ? outlineFromMarkdown("Projects/Apollo.md", demoContents["Projects/Apollo.md"]) : null);
+  const [related, setRelated] = useState<Related | null>(forceDemo ? relatedFromGraph("Projects/Apollo.md", demoGraph) : null);
+  const [paletteOpen, setPaletteOpen] = useState(params.get("palette") === "1");
+  const [demoMode, setDemoMode] = useState(forceDemo);
+  const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [pulses, setPulses] = useState<Record<string, { at: number; type: string }>>({});
+  const loadedEngineRef = useRef<string | null>(null);
+  const saveTimer = useRef<number | null>(null);
+
+  const dark = theme === "dark";
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  const applyDemo = useCallback(() => {
+    setDemoMode(true);
+    setNotes(demoNotes);
+    setGraph(demoGraph);
+    setStats(demoStats);
+    setFacts(demoFacts);
+    setMemoryStats(demoMemoryStats);
+    if (!current) {
+      setCurrent("Projects/Apollo.md");
+      setContent(demoContents["Projects/Apollo.md"]);
+      setOutline(outlineFromMarkdown("Projects/Apollo.md", demoContents["Projects/Apollo.md"]));
+      setRelated(relatedFromGraph("Projects/Apollo.md", demoGraph));
+    }
+  }, [current]);
+
+  const refreshData = useCallback(async () => {
+    if (forceDemo) {
+      applyDemo();
+      return;
+    }
+    try {
+      const [n, g, s, ms, mf] = await Promise.all([
+        api.notes(),
+        api.graph(),
+        api.stats(),
+        api.memoryStats().catch(() => null),
+        api.memoryFacts(undefined, undefined, 180).catch(() => []),
+      ]);
+      setDemoMode(false);
+      setNotes(n.notes);
+      setGraph(g);
+      setStats(s);
+      if (ms) setMemoryStats(ms);
+      setFacts(mf);
+    } catch (error) {
+      if (!isTauri()) applyDemo();
+      else setEngineError(error instanceof Error ? error.message : String(error));
+    }
+  }, [applyDemo, forceDemo]);
+
+  const refreshDesktop = useCallback(async () => {
+    if (!isTauri()) {
+      await refreshData();
+      return;
+    }
+    try {
+      const s = await desktop.state();
+      setDesktopState(s);
+      if (s.engine.baseUrl) setApiBase(s.engine.baseUrl);
+      await refreshData();
+    } catch (e) {
+      setEngineError(e instanceof Error ? e.message : String(e));
+    }
+  }, [refreshData]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (forceDemo || !isTauri()) {
+        await refreshData();
+        if (!cancelled) setBooting(false);
+        return;
+      }
+      try {
+        const s = await desktop.state();
+        if (cancelled) return;
+        setDesktopState(s);
+        if (s.config.vaultPath) {
+          const engine = s.engine.running ? s.engine : await desktop.startEngine(s.config.vaultPath);
+          if (engine.baseUrl) setApiBase(engine.baseUrl);
+          setDesktopState((old) => old ? { ...old, engine } : old);
+        }
+      } catch (e) {
+        if (!cancelled) setEngineError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!cancelled) {
+          await refreshData();
+          setBooting(false);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [forceDemo, refreshData]);
+
+  useEffect(() => {
+    if (!isTauri() || forceDemo) return;
+    const id = window.setInterval(async () => {
+      try {
+        const engine = await desktop.engineStatus();
+        setDesktopState((old) => old ? { ...old, engine } : old);
+        if (engine.ready && engine.baseUrl && loadedEngineRef.current !== engine.baseUrl) {
+          loadedEngineRef.current = engine.baseUrl;
+          setApiBase(engine.baseUrl);
+          void refreshData();
+        }
+      } catch {
+        // transient while the shell is starting
+      }
+    }, 1200);
+    return () => window.clearInterval(id);
+  }, [forceDemo, refreshData]);
+
+
+  useEffect(() => {
+    if (forceDemo) {
+      const demoPaths = ["Projects/Apollo.md", "People/Alice Chen.md", "Daily/2026-04-11.md"];
+      let i = 0;
+      const id = window.setInterval(() => {
+        const path = demoPaths[i++ % demoPaths.length];
+        setPulses((old) => ({ ...old, [path]: { at: Date.now(), type: i % 2 ? "read" : "write" } }));
+      }, 3600);
+      return () => window.clearInterval(id);
+    }
+    const source = new EventSource(`${apiBase()}/api/events`);
+    source.onmessage = (message) => {
+      try {
+        const event = JSON.parse(message.data) as { type?: string; path?: string };
+        if ((event.type === "read" || event.type === "write" || event.type === "remember") && event.path) {
+          setPulses((old) => ({ ...old, [event.path as string]: { at: Date.now(), type: event.type as string } }));
+        }
+      } catch { /* ignore malformed local events */ }
+    };
+    return () => source.close();
+  }, [forceDemo]);
+
+  const openNote = useCallback(async (path: string) => {
+    let normalized = path.endsWith(".md") ? path : `${path}.md`;
+    if (!notes.includes(normalized) && !normalized.includes("/")) {
+      normalized = notes.find((n) => n.endsWith(`/${normalized}`)) ?? normalized;
+    }
+    if (demoMode || forceDemo) {
+      const text = demoContents[normalized] ?? `---\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${baseName(normalized)}\n\n`;
+      demoContents[normalized] = text;
+      setCurrent(normalized);
+      setContent(text);
+      setSaved(true);
+      setOutline(outlineFromMarkdown(normalized, text));
+      setRelated(relatedFromGraph(normalized, graph));
+      if (!notes.includes(normalized)) setNotes((n) => [...n, normalized].sort());
+      setView("notes");
+      return;
+    }
+    try {
+      const [note, out, rel] = await Promise.all([
+        api.note(normalized),
+        api.outline(normalized).catch(() => null),
+        api.related(normalized).catch(() => null),
+      ]);
+      setCurrent(note.path);
+      setContent(note.content);
+      setSaved(true);
+      setOutline(out);
+      setRelated(rel);
+      setView("notes");
+    } catch (e) {
+      setEngineError(e instanceof Error ? e.message : String(e));
+    }
+  }, [demoMode, forceDemo, graph, notes]);
+
+  const saveNote = useCallback(async () => {
+    if (!current || saved) return;
+    if (demoMode || forceDemo) {
+      demoContents[current] = content;
+      setSaved(true);
+      setOutline(outlineFromMarkdown(current, content));
+      return;
+    }
+    try {
+      await api.write(current, content);
+      setSaved(true);
+      setOutline(outlineFromMarkdown(current, content));
+      void refreshData();
+    } catch (e) {
+      setEngineError(e instanceof Error ? e.message : String(e));
+    }
+  }, [current, content, saved, demoMode, forceDemo, refreshData]);
+
+  useEffect(() => {
+    if (!current || saved) return;
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => { void saveNote(); }, 1200);
+    return () => { if (saveTimer.current) window.clearTimeout(saveTimer.current); };
+  }, [content, current, saved, saveNote]);
+
+  const editContent = useCallback((text: string) => {
+    setContent(text);
+    setSaved(false);
+    if (current) setOutline(outlineFromMarkdown(current, text));
+  }, [current]);
+
+  const newNote = useCallback(async () => {
+    const name = window.prompt("Note name (folder/optional, no .md):", "Inbox/New memory");
+    if (!name?.trim()) return;
+    const path = `${name.trim().replace(/\.md$/i, "")}.md`;
+    const text = `---\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${baseName(path)}\n\n`;
+    if (!(demoMode || forceDemo)) {
+      try { await api.write(path, text); await refreshData(); } catch { /* open locally even if engine is catching up */ }
+    } else {
+      demoContents[path] = text;
+    }
+    if (!notes.includes(path)) setNotes((n) => [...n, path].sort());
+    setCurrent(path);
+    setContent(text);
+    setSaved(true);
+    setOutline(outlineFromMarkdown(path, text));
+    setView("notes");
+  }, [demoMode, forceDemo, notes, refreshData]);
+
+  const openDaily = useCallback(async () => {
+    if (demoMode || forceDemo) {
+      const today = new Date().toISOString().slice(0, 10);
+      const path = `Daily/${today}.md`;
+      demoContents[path] ??= `---\ndate: ${today}\ntags: [daily]\n---\n\n# ${today}\n\n## Memory\n\n`;
+      if (!notes.includes(path)) setNotes((n) => [...n, path].sort());
+      await openNote(path);
+      return;
+    }
+    try {
+      const d = await api.daily();
+      await refreshData();
+      await openNote(d.path);
+    } catch (e) {
+      setEngineError(e instanceof Error ? e.message : String(e));
+    }
+  }, [demoMode, forceDemo, notes, openNote, refreshData]);
+
+  const searchMemory = useCallback(async (q: string) => {
+    if (demoMode || forceDemo) {
+      const lower = q.toLowerCase();
+      return demoHits.filter((h) => `${h.path} ${h.heading} ${h.snippet}`.toLowerCase().includes(lower) || lower.includes("alice") || lower.includes("thermal"));
+    }
+    return api.search(q, 1200);
+  }, [demoMode, forceDemo]);
+
+  const recallMemory = useCallback(async (question: string): Promise<RecallResult> => {
+    if (demoMode || forceDemo) return { ...demoRecall, hits: await searchMemory(question) };
+    return api.recall(question, 2400);
+  }, [demoMode, forceDemo, searchMemory]);
+
+  const rememberMemory = useCallback(async (text: string) => {
+    if (demoMode || forceDemo) {
+      const next: MemoryFact = {
+        id: Math.max(0, ...facts.map((f) => f.id)) + 1,
+        path: `Daily/${new Date().toISOString().slice(0, 10)}.md`,
+        text,
+        date: new Date().toISOString().slice(0, 10),
+        subject: "You",
+        predicate: "remembered",
+        object: text.slice(0, 48),
+        status: "active",
+        confidence: 0.7,
+        importance: 0.5,
+        source: "note",
+      };
+      setFacts((f) => [next, ...f]);
+      return;
+    }
+    await api.remember(text);
+    await refreshData();
+  }, [demoMode, facts, forceDemo, refreshData]);
+
+  const loadTimeline = useCallback(async (entity: string): Promise<TimelineItem[]> => {
+    if (demoMode || forceDemo) {
+      const lower = entity.toLowerCase();
+      return demoTimeline.filter((i) => !entity || `${i.text} ${i.path}`.toLowerCase().includes(lower));
+    }
+    return api.timeline(entity);
+  }, [demoMode, forceDemo]);
+
+  const runCommand = useCallback((id: string) => {
+    if (id.startsWith("go-")) {
+      const target = id.replace("go-", "") as View;
+      setView(target === "settings" ? "settings" : target);
+      return;
+    }
+    if (id === "new-note") void newNote();
+    else if (id === "daily") void openDaily();
+    else if (id === "toggle-theme") setView("settings");
+    else if (id === "reindex" && !(demoMode || forceDemo)) void api.reindex().then(refreshData).catch(() => undefined);
+  }, [demoMode, forceDemo, newNote, openDaily, refreshData]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const update = () => setSystemTheme(media.matches ? "light" : "dark");
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen(true);
+      } else if (mod && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setPaletteOpen(true);
+      } else if (mod && /^[1-6]$/.test(e.key)) {
+        e.preventDefault();
+        const target = e.key === "6" ? "settings" : navItems[Number(e.key) - 1]?.id;
+        if (target) setView(target);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+
+  const chooseInitialFolder = useCallback(async () => {
+    if (!isTauri()) {
+      setView("settings");
+      return;
+    }
+    try {
+      const { pickFolder } = await import("./desktop");
+      const picked = await pickFolder("Choose VAULT memory folder");
+      if (!picked) return;
+      await desktop.setVaultPath(picked);
+      const engine = await desktop.startEngine(picked);
+      if (engine.baseUrl) setApiBase(engine.baseUrl);
+      await refreshDesktop();
+    } catch (e) {
+      setEngineError(e instanceof Error ? e.message : String(e));
+      setView("settings");
+    }
+  }, [refreshDesktop]);
+
+  const showWelcome = forceWelcome || (!forceDemo && isTauri() && desktopState !== null && !desktopState.config.vaultPath);
+  const indexingProgress = useMemo(() => {
+    if (!stats) return 0.3;
+    return Math.min(1, (stats.embedded || stats.chunks || 1) / Math.max(1, stats.chunks || 1));
+  }, [stats]);
+
+  if (showWelcome) {
+    return <Welcome loading={booting} onChoose={() => void chooseInitialFolder()} />;
+  }
+
   return (
-    <StoreProvider>
-      <Main />
-    </StoreProvider>
+    <div className={`app-shell ${theme} ${isTauri() ? "native" : ""}`} data-testid="app-shell">
+      <div className="aurora-bg" />
+      <aside className="activity-rail">
+        <div className="rail-logo" title="VAULT"><Database size={23} /></div>
+        <button className="rail-command" title="Command palette (⌘K)" onClick={() => setPaletteOpen(true)}><Command size={18} /><kbd>⌘K</kbd></button>
+        <nav>
+          {navItems.map((item) => (
+            <button key={item.id} className={`rail-item ${view === item.id ? "active" : ""}`} title={`${item.label} (⌘${item.key})`} onClick={() => setView(item.id)}>
+              {item.icon}<span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="rail-bottom">
+          <button className={`rail-item ${view === "settings" ? "active" : ""}`} title="Settings (⌘6)" onClick={() => setView("settings")}><Settings size={18} /><span>Settings</span></button>
+        </div>
+      </aside>
+
+      <main className="app-main">
+        <motion.div key={view} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.18 }} className="view-motion">
+          {view === "notes" && (
+            <NotesView
+              notes={notes}
+              current={current}
+              content={content}
+              saved={saved}
+              outline={outline}
+              related={related}
+              facts={facts}
+              dark={dark}
+              onOpen={(p) => void openNote(p)}
+              onEdit={editContent}
+              onSave={() => void saveNote()}
+              onNew={() => void newNote()}
+              onDaily={() => void openDaily()}
+            />
+          )}
+          {view === "graph" && <GraphView graph={graph} dark={dark} current={current} pulses={pulses} onOpen={(p) => void openNote(p)} />}
+          {view === "timeline" && <TimelineView facts={facts} loadTimeline={loadTimeline} onOpen={(p) => void openNote(p)} />}
+          {view === "inspector" && <MemoryInspector facts={facts} stats={memoryStats} recall={recallMemory} remember={rememberMemory} onOpen={(p) => void openNote(p)} />}
+          {view === "import" && <ImportView defaultTarget={desktopState?.config.vaultPath} onImported={() => void refreshDesktop()} />}
+          {view === "settings" && <SettingsView state={desktopState} refresh={refreshDesktop} />}
+        </motion.div>
+      </main>
+
+      <footer className="status-bar">
+        <div className="status-left">
+          <span>{stats?.files ?? notes.length} notes</span>
+          <span>{stats?.links ?? graph.edges.length} links</span>
+          <span>{facts.length} facts</span>
+          {engineError && <span className="status-error">{engineError}</span>}
+        </div>
+        <div className="status-right">
+          <ProgressBar value={indexingProgress} />
+          <span>{Math.round(indexingProgress * 100)}% indexed</span>
+        </div>
+      </footer>
+
+      <CommandPalette open={paletteOpen} setOpen={setPaletteOpen} notes={notes} onOpen={(p) => void openNote(p)} onSearch={searchMemory} onCommand={runCommand} />
+    </div>
   );
 }

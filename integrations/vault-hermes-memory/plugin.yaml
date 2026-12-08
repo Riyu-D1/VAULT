@@ -1,0 +1,4 @@
+name: "vault-memory"
+version: "0.1.0"
+description: "VAULT memory provider: recalls cited, token-budgeted local Markdown memory through Hermes's configured VAULT MCP server."
+requires_hermes: ">=0.21.5"

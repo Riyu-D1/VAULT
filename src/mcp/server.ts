@@ -18,6 +18,7 @@ import {
   listNotes,
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
+import { entityProfile, listFacts, memoryStats, remember } from "../core/memory.js";
 
 const txt = (o: unknown) => ({ content: [{ type: "text" as const, text: String(o) }] });
 const json = (o: unknown) => txt(JSON.stringify(o, null, 0));
@@ -160,6 +161,46 @@ export function createMcpServer(idx: VaultIndexer): McpServer {
       const notes = listNotes(idx, prefix ?? "");
       return json({ notes, count: notes.length });
     }
+  );
+
+  srv.registerTool(
+    "remember",
+    {
+      description: "Store a durable memory as markdown evidence in today's daily note.",
+      inputSchema: { content: z.string(), date: z.string().optional() },
+    },
+    async ({ content, date }) => json(remember(idx, content, date))
+  );
+
+  srv.registerTool(
+    "memory_facts",
+    {
+      description: "List typed memory facts, optionally filtered by entity/object and status.",
+      inputSchema: {
+        entity: z.string().optional(),
+        status: z.string().optional(),
+        limit: z.number().int().min(1).max(500).default(100),
+      },
+    },
+    async ({ entity, status, limit }) => json(listFacts(idx.db, { entity, status, limit }))
+  );
+
+  srv.registerTool(
+    "entity_profile",
+    {
+      description: "Facts and consolidated observations known about an entity.",
+      inputSchema: { entity: z.string() },
+    },
+    async ({ entity }) => json(entityProfile(idx.db, entity))
+  );
+
+  srv.registerTool(
+    "memory_stats",
+    {
+      description: "Counts for active/superseded facts, observations, and entities.",
+      inputSchema: {},
+    },
+    async () => json(memoryStats(idx.db))
   );
 
   srv.registerTool(

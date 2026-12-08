@@ -11,3 +11,7 @@ bench/out/
 bench/charts/
 bench/kaggle/kaggle_out/
 test-results/
+src-tauri/sidecar/engine/*
+!src-tauri/sidecar/engine/.gitkeep
+__pycache__/
+*.pyc
