@@ -22,7 +22,7 @@ Scoring is expected DEV gain versus implementation cost. Ideas are tuned only on
 | queued | Knowledge-update conflict display: group superseded/active facts chronologically and explicitly label final state | Zep invalidation, Mem0 update ops | +1-3 | med | Facts have status but answers may still see stale raw snippets first. |
 | queued | Multi-hop entity graph spreading activation from question entities to co-occurring entities before fusion | Hindsight graph arm; Graphiti retrieval | +1-3 | med | Current graph channel is shallow/direct. |
 | queued | Answer-aware evidence ordering: put digest/facts and highest-confidence exact answer span first; raw corroboration after | Hindsight evidence ordering; small-model prompting | +1-2 | low | Small local models often copy the first plausible span. |
-| rejected (iter2) | Colloquial relative-date quantities (“couple/few/several days ago”) | LongMemEval temporal failure analysis | +1 | low | recall-any improved slightly but recall-all did not; strict loop criterion rejected it. |
+| rejected (iter2/iter11) | Colloquial relative-date quantities (“couple/few/several days ago”) | LongMemEval temporal failure analysis | +1 | low | Rejected twice: recall-any/ranks can move, but recall-all does not because related context sessions often fall outside the narrow inferred window. Not worth further retries without soft temporal/graph evidence expansion. |
 
 | ruled out (local loop) | LLM extraction at write time | Hindsight/Mem0 | high potential | very high | Too slow on CPU-only DEV loop and changes ingestion cost profile; may reconsider as a Kaggle-only final experiment. |
 | ruled out (constraint) | Paid hosted embeddings/LLMs/rerankers | many systems | unknown | prohibited | User forbids paid APIs/costs. |
