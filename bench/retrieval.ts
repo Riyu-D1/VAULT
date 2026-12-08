@@ -16,6 +16,7 @@ import { search, type Hit } from "../src/core/retrieve.js";
 import { loadLongMemEval, loadLocomo, lmeDate, type LmeItem, type LocomoConv } from "./lib/datasets.js";
 import { vaultFromLme, vaultFromLocomo, indexVault, lmeGoldOpaqueIds } from "./lib/ingest.js";
 import { loadLmeDev100Ids, loadLmeDev60Ids, loadLocomoDev50Ids, locomoQaRefs } from "./lib/devsubsets.js";
+import { prebuildVerbatim, verbatimRetrieve } from "./lib/verbatim.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 const WORK = process.env.BENCH_WORK_DIR || join(BENCH, "work");
@@ -36,6 +37,7 @@ const { values: args } = parseArgs({
     embed: { type: "boolean", default: false },
     candidates: { type: "string", default: "80" },
     tag: { type: "string" },
+    system: { type: "string", default: "engram" },
   },
 });
 
@@ -46,7 +48,8 @@ const topK = +args.k!;
 const budgetTokens = +args.budget!;
 const snippetTokens = +args.snippet!;
 const candidates = +args.candidates!;
-const runName = args.tag ?? `retrieval_${args.dataset}${args.embed ? "_hybrid" : "_bm25"}`;
+const systemName = args.system ?? "engram";
+const runName = args.tag ?? `retrieval_${args.dataset}${systemName === "engram" ? "" : `_${systemName}`}${args.embed ? "_hybrid" : "_bm25"}`;
 
 interface Row {
   qid: string;
@@ -150,6 +153,34 @@ function summarize(rows: Row[]) {
   };
 }
 
+function verbatimHits(sessionIds: string[]): Hit[] {
+  return sessionIds.map((sid, i) => ({
+    chunkId: i + 1,
+    path: `verbatim/0000-00-00_${sid}.md`,
+    headingPath: "",
+    startLine: 0,
+    endLine: 0,
+    snippet: "",
+    score: 1 / (i + 1),
+    channels: ["verbatim"],
+    dates: [],
+    tokens: 0,
+  }));
+}
+
+async function retrieveLmeVerbatim(item: LmeItem): Promise<Row> {
+  const t0 = performance.now();
+  const r = await verbatimRetrieve(item, WORK, {
+    tokenBudget: budgetTokens,
+    qx: !/^(0|false|off)$/i.test(process.env.VERBATIM_QX || ""),
+  });
+  const ms = performance.now() - t0;
+  const ids = (r.hit_doc_ids?.length ? r.hit_doc_ids : r.doc_ids) ?? [];
+  const hits = verbatimHits(ids);
+  const gold = item.question_id.endsWith("_abs") ? [] : lmeGoldOpaqueIds(item);
+  return scoreRow(item.question_id, item.question_type, gold, hits, ms);
+}
+
 async function retrieveLme(item: LmeItem): Promise<Row> {
   const dir = vaultFromLme(WORK, item);
   const idx = await indexVault(dir, args.embed);
@@ -199,8 +230,14 @@ async function runLme() {
   const outFile = join(OUT, `${runName}.jsonl`);
   writeFileSync(outFile, "");
   const rows: Row[] = [];
+  if (systemName === "verbatim") {
+    console.log(`prebuilding ${items.length} verbatim haystacks in ${WORK}/verbatim-stores`);
+    await prebuildVerbatim(items, WORK);
+  } else if (systemName !== "engram") {
+    throw new Error(`retrieval harness supports only engram and verbatim, got ${systemName}`);
+  }
   for (const [i, item] of items.entries()) {
-    const row = await retrieveLme(item);
+    const row = systemName === "verbatim" ? await retrieveLmeVerbatim(item) : await retrieveLme(item);
     rows.push(row);
     appendFileSync(outFile, JSON.stringify(row) + "\n");
     const vec = row.hits.some((h) => h.channels.includes("vec")) ? 1 : 0;

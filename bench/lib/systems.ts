@@ -6,11 +6,15 @@ import { recall, search } from "../../src/core/retrieve.js";
 import type { VaultIndexer } from "../../src/core/index.js";
 import type { ChunkRow } from "../../src/core/db.js";
 import { countTokens } from "./llm.js";
+import { verbatimRetrieve } from "./verbatim.js";
 
 export interface QMeta {
   now?: Date;
   questionDate?: string;
   budgetTokens: number;
+  // LongMemEval source item, required by external per-haystack systems.
+  lmeItem?: import("./datasets.js").LmeItem;
+  workDir?: string;
 }
 
 export interface CtxResult {
@@ -151,10 +155,35 @@ export const naiveFts: MemorySystem = {
   },
 };
 
+
+// ---------- verbatim external memory (MIT; real engine through Python bridge) ----------
+export const verbatim: MemorySystem = {
+  name: "verbatim",
+  needsIndex: false,
+  needsEmbeddings: false,
+  async getContext(_idx, question, meta) {
+    if (!meta.lmeItem) throw new Error("verbatim system requires QMeta.lmeItem");
+    if (!meta.workDir) throw new Error("verbatim system requires QMeta.workDir");
+    const t0 = Date.now();
+    const r = await verbatimRetrieve(meta.lmeItem, meta.workDir, {
+      tokenBudget: meta.budgetTokens,
+      qx: !/^(0|false|off)$/i.test(process.env.VERBATIM_QX || ""),
+    });
+    const context = r.context ?? "";
+    return {
+      context,
+      tokens: countTokens(context),
+      ms: Date.now() - t0,
+      nItems: r.doc_ids?.length ?? 0,
+    };
+  },
+};
+
 export const SYSTEMS: Record<string, MemorySystem> = {
   engram,
   "engram-bm25": engramBm25,
   "engram-vec": engramVec,
   "naive-rag": naiveRag,
   "naive-fts": naiveFts,
+  verbatim,
 };

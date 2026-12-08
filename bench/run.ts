@@ -170,17 +170,30 @@ async function runLme() {
       if (args.system === "fullctx" || args.system === "oracle" || args.system === "hindsight") {
         await runLmeExternal(item, now, isAbs);
       } else {
-        const dir = vaultFromLme(WORK, item);
-        // naive-fts and bm25 ablation never touch vectors — skip embeddings
-        const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
-        await withVault(dir, needsVec, async (idx) => {
-          const ctx = await system.getContext(idx, item.question, {
+        if (!system.needsIndex) {
+          const ctx = await system.getContext(null, item.question, {
             now,
             questionDate: item.question_date,
             budgetTokens: budget,
+            lmeItem: item,
+            workDir: WORK,
           });
           await answerAndJudge(item, now, isAbs, ctx);
-        });
+        } else {
+          const dir = vaultFromLme(WORK, item);
+          // naive-fts and bm25 ablation never touch vectors — skip embeddings
+          const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
+          await withVault(dir, needsVec, async (idx) => {
+            const ctx = await system.getContext(idx, item.question, {
+              now,
+              questionDate: item.question_date,
+              budgetTokens: budget,
+              lmeItem: item,
+              workDir: WORK,
+            });
+            await answerAndJudge(item, now, isAbs, ctx);
+          });
+        }
       }
     } catch (e) {
       record({
