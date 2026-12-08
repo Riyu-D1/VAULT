@@ -51,7 +51,8 @@ const STOPWORDS = new Set(
     "user users assistant conversation conversations session sessions chat chats mention mentioned mentions say says said telling tell told " +
     "ask asks asked answer answers answering question questions information detail details thing things something anything " +
     "give gave given get got getting go goes going went make makes made making take takes took taking use uses used using " +
-    "many much total number count order ordered ordering sequence currently recently latest now ago"
+    "many much total number count order ordered ordering sequence currently recently latest now ago " +
+    "time times occasion occasions instance instances earliest latest"
   ).split(" ")
 );
 
@@ -64,7 +65,7 @@ const NUMBER_WORDS: Record<string, number> = {
 const TEMPORAL_EXPR_WORDS = new Set([
   "monday","tuesday","wednesday","thursday","friday","saturday","sunday",
   "week","weeks","month","months","year","years","day","days",
-  "today","yesterday","tomorrow",
+  "today","yesterday","tomorrow","past","last","during",
 ]);
 
 const MONTHS: Record<string, number> = {
@@ -214,6 +215,7 @@ export function parseTemporalConstraint(q: string, now: Date): TemporalConstrain
   if (tm.kind !== "none" && tm.start) return finish(tm.start, tm.end ?? tm.start, tm.expression);
   return t;
 }
+
 
 export function analyzeQuery(raw: string, now = new Date()): QueryAnalysis {
   const lower = raw.toLowerCase();

@@ -32,5 +32,8 @@ describe("query analysis", () => {
     expect(a.terms).toContain("gardening-related");
     expect(a.terms).toContain("gardening");
     expect(a.terms).toContain("related");
+
+    expect(analyzeQuery("How many times did I bake something in the past two weeks?", new Date("2023-05-30T12:00:00Z")).terms).toEqual(["bake"]);
+
   });
 });
