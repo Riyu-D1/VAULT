@@ -1,17 +1,14 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { motion } from "motion/react";
 import { CalendarDays, FilePlus2, FileText, Link2, ListTree, PanelRight, Save, Search, Sparkles } from "lucide-react";
 import type { MemoryFact, Outline, Related } from "./types";
-import { Badge, Button, EmptyState, Panel } from "./components";
+import { Button, EmptyState, Panel } from "./components";
 import { Editor } from "./cm";
-import { createRenderer, parseFrontmatter, stripFrontmatter } from "./md";
+import { parseFrontmatter } from "./md";
 import { baseName, folderOf } from "./utils";
-
-const md = createRenderer();
 
 function FileTree({ notes, current, onOpen, onNew, onDaily }: { notes: string[]; current: string | null; onOpen: (p: string) => void; onNew: () => void; onDaily: () => void }) {
   const [filter, setFilter] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["/Daily", "/Inbox", "/Memory", "/People", "/Research"]));
   const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null);
   interface Node { name: string; path?: string; children: Record<string, Node> }
   const tree = useMemo(() => {
@@ -79,32 +76,6 @@ function FileTree({ notes, current, onOpen, onNew, onDaily }: { notes: string[];
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function MarkdownPreview({ content, onOpen }: { content: string; onOpen: (path: string) => void }) {
-  const html = useMemo(() => md.render(stripFrontmatter(content)), [content]);
-  const fm = useMemo(() => parseFrontmatter(content), [content]);
-  return (
-    <div
-      className="preview premium-preview"
-      onClick={(e) => {
-        const target = (e.target as HTMLElement).closest<HTMLElement>("[data-note]");
-        if (!target) return;
-        e.preventDefault();
-        const raw = decodeURIComponent(target.dataset.note ?? "");
-        if (raw) onOpen(raw.endsWith(".md") ? raw : `${raw}.md`);
-      }}
-    >
-      {fm && (
-        <div className="fm-card">
-          {Object.entries(fm).slice(0, 8).map(([k, v]) => (
-            <div className="fm-row" key={k}><span>{k}</span><span>{Array.isArray(v) ? v.join(", ") : String(v)}</span></div>
-          ))}
-        </div>
-      )}
-      <div dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }
@@ -216,7 +187,6 @@ export function NotesView({
   onNew: () => void;
   onDaily: () => void;
 }) {
-  const [preview, setPreview] = useState(true);
   return (
     <div className="notes-screen screen" data-testid="notes-screen">
       <FileTree notes={notes} current={current} onOpen={onOpen} onNew={onNew} onDaily={onDaily} />
@@ -225,21 +195,16 @@ export function NotesView({
           <>
             <div className="editor-topbar glass-header">
               <div className="title-stack">
-                <div className="eyebrow"><FileText size={13} /> {folderOf(current)}</div>
                 <h1>{baseName(current)}</h1>
-                <p>{current}</p>
               </div>
               <div className="header-actions">
-                <Badge tone={saved ? "green" : "amber"}>{saved ? "saved" : "editing"}</Badge>
-                <Button variant="subtle" size="sm" onClick={() => setPreview(!preview)}>{preview ? "Hide" : "Show"} preview</Button>
-                <Button variant="primary" size="sm" onClick={onSave}><Save size={14} /> Save</Button>
+                {!saved && <Button variant="primary" size="sm" onClick={onSave}><Save size={14} /> Save</Button>}
               </div>
             </div>
-            <div className={`editor-split ${preview ? "with-preview" : ""}`}>
-              <motion.div layout className="editor-pane">
+            <div className="editor-split">
+              <div className="editor-pane">
                 <Editor initial={content} notes={notes} dark={dark} onChange={onEdit} onSave={onSave} onOpenNote={onOpen} />
-              </motion.div>
-              {preview && <motion.div layout className="preview-pane"><MarkdownPreview content={content} onOpen={onOpen} /></motion.div>}
+              </div>
             </div>
           </>
         ) : (

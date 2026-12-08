@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Command } from "cmdk";
-import { CalendarDays, Clock3, FilePlus2, Import, Moon, Network, RefreshCw, Search, Settings, Sun, Zap } from "lucide-react";
+import { CalendarDays, Clock3, FilePlus2, Import, Moon, Network, RefreshCw, Search, Settings, Zap } from "lucide-react";
 import type { SearchHit, View } from "./types";
 import { Badge } from "./components";
 import { baseName } from "./utils";
@@ -125,22 +125,19 @@ export function CommandPalette({
               </Command.Group>
             )}
             {(hits.length > 0 || searching) && (
-              <Command.Group heading={searching ? "Searching memory…" : "Hybrid memory"}>
+              <Command.Group heading={searching ? "Searching…" : "Memory"}>
                 {hits.map((h, i) => (
                   <Command.Item key={`${h.path}-${i}`} value={`hit-${h.path}-${i}`} onSelect={() => { setOpen(false); onOpen(h.path); }} className="command-hit">
                     <div className="hit-top"><b>{h.path}</b><span>{h.heading?.split(" > ").pop()}</span></div>
                     <div className="hit-snippet">{h.snippet.replace(/\s+/g, " ").slice(0, 150)}</div>
-                    <div className="hit-channels">
-                      {h.channels.map((c) => <Badge key={c} tone={c === "vec" ? "cyan" : c === "facts" ? "violet" : "neutral"}>{c}</Badge>)}
-                      {h.dates[0] && <span className="hit-date">{h.dates[0]}</span>}
-                    </div>
+                    <div className="hit-channels">{h.dates[0] && <span className="hit-date">{h.dates[0]}</span>}</div>
                   </Command.Item>
                 ))}
               </Command.Group>
             )}
           </Command.List>
           <div className="command-footer">
-            <span><kbd>↑↓</kbd> navigate</span><span><kbd>↵</kbd> open</span><span><Sun size={12} /> local-first</span>
+            <span><kbd>↑↓</kbd> navigate</span><span><kbd>↵</kbd> open</span>
           </div>
         </Command>
       </div>

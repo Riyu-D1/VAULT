@@ -52,26 +52,22 @@ export function SettingsView({
     <div className="settings-screen screen" data-testid="settings-screen">
       <div className="view-header glass-header">
         <div>
-          <div className="eyebrow"><Settings2 size={13} /> local-first storage</div>
-          <h1>Storage, sidecar, and backups</h1>
-          <p>Your memory folder stays plain Markdown. Snapshots go to an external drive when it is connected.</p>
+          <h1>Settings</h1>
         </div>
-        <Badge tone="green"><ShieldCheck size={13} /> zero cloud required</Badge>
       </div>
-      {!isTauri() && <Panel className="notice-panel">Browser preview mode: native folder access, process control, and backup scheduling are enabled inside the Tauri app.</Panel>}
       {error && <div className="error-box">{error}</div>}
 
       <div className="settings-grid">
         <Panel className="settings-card">
-          <div className="panel-heading"><HardDrive size={17} /><div><h3>Memory folder</h3><p>Canonical Markdown source of truth.</p></div></div>
+          <div className="panel-heading"><HardDrive size={17} /><div><h3>Memory folder</h3></div></div>
           <div className="storage-path">{cfg?.vaultPath ?? "No folder selected yet"}</div>
           <div className="settings-actions">
             <Button variant="primary" onClick={chooseVault} disabled={!isTauri() || busy !== null}><FolderOpen size={15} /> Choose folder</Button>
-            <Button variant="subtle" onClick={() => run("start", () => desktop.startEngine(cfg?.vaultPath ?? ""))} disabled={!isTauri() || !cfg?.vaultPath || busy !== null}><Play size={15} /> Start sidecar</Button>
+            <Button variant="subtle" onClick={() => run("start", () => desktop.startEngine(cfg?.vaultPath ?? ""))} disabled={!isTauri() || !cfg?.vaultPath || busy !== null}><Play size={15} /> Start engine</Button>
             <Button variant="subtle" onClick={() => run("stop", () => desktop.stopEngine())} disabled={!isTauri() || !engine?.running || busy !== null}><Square size={15} /> Stop</Button>
           </div>
           <div className="engine-meter">
-            <div><span>sidecar</span><Badge tone={engine?.ready ? "green" : engine?.running ? "amber" : "neutral"}>{engine?.ready ? "ready" : engine?.running ? "starting" : "stopped"}</Badge></div>
+            <div><span>engine</span><Badge tone={engine?.ready ? "green" : engine?.running ? "amber" : "neutral"}>{engine?.ready ? "ready" : engine?.running ? "starting" : "stopped"}</Badge></div>
             <div><span>launcher</span><b>{engine?.launcher ?? "—"}</b></div>
             <div><span>loopback</span><b>{engine?.baseUrl ?? "—"}</b></div>
           </div>
@@ -79,7 +75,7 @@ export function SettingsView({
         </Panel>
 
         <Panel className="settings-card">
-          <div className="panel-heading"><DatabaseBackup size={17} /><div><h3>External-drive snapshots</h3><p>Scheduled when the drive appears.</p></div></div>
+          <div className="panel-heading"><DatabaseBackup size={17} /><div><h3>Backups</h3></div></div>
           <div className="storage-path">{cfg?.backup.folder ?? "No backup folder selected"}</div>
           <div className="volume-list">
             {(state?.externalVolumes ?? []).map((v) => <button key={v} onClick={() => run("volume", () => desktop.setBackupConfig(true, `${v}/VAULT Backups`, 24))}>{v}</button>)}
@@ -99,7 +95,7 @@ export function SettingsView({
         </Panel>
 
         <Panel className="settings-card wide">
-          <div className="panel-heading"><Clock3 size={17} /><div><h3>Sidecar logs</h3><p>Useful for engine startup diagnostics.</p></div><Button variant="subtle" size="sm" onClick={() => run("refresh", async () => {})}><RefreshCw size={14} /> Refresh</Button></div>
+          <div className="panel-heading"><Clock3 size={17} /><div><h3>Logs</h3></div><Button variant="subtle" size="sm" onClick={() => run("refresh", async () => {})}><RefreshCw size={14} /> Refresh</Button></div>
           <pre className="engine-log">{(engine?.logs ?? []).slice(-28).join("\n") || "No engine logs yet."}</pre>
         </Panel>
       </div>

@@ -30,8 +30,8 @@ interface CanvasProps {
   onOpen: (path: string) => void;
 }
 
-const paletteLight = ["#8e8e93", "#0a84ff", "#5e5ce6", "#32ade6", "#6c6c70", "#306dff", "#9a9aa0", "#bf5af2"];
-const paletteDark = ["#98989d", "#64d2ff", "#7d7aff", "#66d4cf", "#a0a0a5", "#6e9cff", "#c8c8cd", "#da8fff"];
+const paletteLight = ["#77777c", "#326da8", "#4f8580", "#806656", "#5f739f", "#657b62", "#746d99", "#8a6873"];
+const paletteDark = ["#9a9aa0", "#6e9fd8", "#6faea8", "#a88979", "#8598c8", "#8fa58b", "#a19ac5", "#b08f9a"];
 
 function clusterOf(path: string) {
   return path.includes("/") ? path.split("/")[0] : "Vault";
@@ -181,6 +181,12 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
   }, [nodes, edges, indices, degrees, selected, focusIds, dark, error]);
 
   useEffect(() => {
+    if (!nodes.length) return;
+    const id = window.setTimeout(() => graphRef.current?.fitView(550, 0.16, true), 650);
+    return () => window.clearTimeout(id);
+  }, [nodes.length, edges.length]);
+
+  useEffect(() => {
     const id = window.setInterval(() => {
       const graph = graphRef.current;
       const host = hostRef.current;
@@ -224,7 +230,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, CanvasProps>(function GraphCan
   if (error) {
     return (
       <div className="graph-fallback">
-        <EmptyState icon={<Network size={28} />} title="WebGL graph unavailable" detail={error} />
+        <EmptyState icon={<Network size={28} />} title="Graph unavailable" detail={error} />
       </div>
     );
   }
@@ -258,6 +264,7 @@ export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: Gra
   const [hideOrphans, setHideOrphans] = useState(false);
   const [cluster, setCluster] = useState<string>("all");
   const [mode, setMode] = useState<"neural" | "local">("neural");
+  const [fitSignal, setFitSignal] = useState(0);
 
   const clusters = useMemo(() => [...new Set(graph.nodes.map((n) => clusterOf(n.id)))].sort(), [graph.nodes]);
   const dateRange = useMemo(() => {
@@ -362,16 +369,14 @@ export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: Gra
     <div className="graph-view screen" data-testid="graph-screen">
       <div className="view-header glass-header">
         <div>
-          <div className="eyebrow"><Network size={13} /> WebGL memory graph</div>
-          <h1>Memory landscape</h1>
-          <p>Clusters, time, focus, and evidence in one spatial view.</p>
+          <h1>Graph</h1>
         </div>
         <div className="header-actions">
           <div className="segmented-control" role="tablist" aria-label="Graph mode">
             <button className={mode === "neural" ? "on" : ""} onClick={() => setMode("neural")}>Neural</button>
             <button className={mode === "local" ? "on" : ""} onClick={() => setMode("local")}>Local</button>
           </div>
-          <Button variant="subtle" onClick={() => mode === "neural" ? undefined : canvasRef.current?.fit()}><Expand size={15} /> Fit</Button>
+          <Button variant="subtle" onClick={() => mode === "neural" ? setFitSignal((v) => v + 1) : canvasRef.current?.fit()}><Expand size={15} /> Fit</Button>
           <Button variant={focus ? "primary" : "subtle"} disabled={!selected || mode === "neural"} onClick={() => setFocus(!focus)}><Crosshair size={15} /> Focus</Button>
         </div>
       </div>
@@ -409,7 +414,7 @@ export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: Gra
 
       <div className="graph-stage">
         {mode === "neural" && webglAvailable ? (
-          <Suspense fallback={<div className="graph-settling">Loading neural graph…</div>}>
+          <Suspense fallback={<div className="graph-settling" />}>
             <BrainGraph
               graph={displayed}
               dark={dark}
@@ -417,6 +422,7 @@ export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: Gra
               pulses={pulses ?? {}}
               onSelect={setSelected}
               onOpen={onOpen}
+              fitSignal={fitSignal}
             />
           </Suspense>
         ) : (
@@ -434,7 +440,6 @@ export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: Gra
         <Panel className={`graph-details ${selectedNode ? "is-open" : "is-empty"}`}>
           {selectedNode ? (
             <>
-              <div className="eyebrow"><Eye size={13} /> selected memory</div>
               <h3>{selectedNode.title}</h3>
               <p className="path-text">{selectedNode.id}</p>
               <div className="badge-row">
@@ -449,9 +454,7 @@ export function GraphView({ graph, dark, current, pulses, onOpen }: { graph: Gra
             </>
           ) : (
             <>
-              <div className="eyebrow"><Eye size={13} /> inspect</div>
               <h3>Select a node</h3>
-              <p>Click once to inspect, double-click to open. Search results zoom directly to a memory.</p>
             </>
           )}
         </Panel>

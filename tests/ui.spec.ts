@@ -13,12 +13,13 @@ async function openView(page: Page, view: string, theme: "dark" | "light" = "dar
   await expect(page.getByTestId("app-shell")).toBeVisible();
 }
 
-test("notes screen: file tree, CodeMirror editor, preview, backlinks", async ({ page }) => {
+test("notes screen: file tree, live-preview editor, backlinks", async ({ page }) => {
   await openView(page, "notes");
   await page.locator(".file-row", { hasText: "Apollo" }).first().click();
   await expect(page.locator(".editor-topbar h1")).toContainText("Apollo");
   await expect(page.locator(".cm-content")).toBeVisible();
-  await expect(page.locator(".preview h1")).toContainText("Apollo");
+  await expect(page.locator(".cm-live-h1").first()).toContainText("Apollo");
+  await expect(page.locator(".cm-frontmatter-widget")).toBeVisible();
   await expect(page.locator(".inspector-scroll")).toContainText(/Backlinks/i);
   await page.screenshot({ path: join(SHOTS, "test-notes.png") });
 });
@@ -27,7 +28,7 @@ test("notes light theme remains legible", async ({ page }) => {
   await openView(page, "notes", "light");
   await page.locator(".file-row", { hasText: "Apollo" }).first().click();
   await expect(page.locator(".app-shell.light")).toBeVisible();
-  await expect(page.locator(".preview")).toBeVisible();
+  await expect(page.locator(".live-editor-host")).toBeVisible();
   await page.screenshot({ path: join(SHOTS, "test-notes-light.png") });
 });
 
@@ -37,7 +38,7 @@ test("command palette opens and hybrid search returns evidence", async ({ page }
   await expect(page.getByTestId("command-palette")).toBeVisible();
   await page.locator("[cmdk-input]").fill("thermal");
   await expect(page.locator(".command-hit").first()).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator(".hit-channels").first()).toContainText(/bm25|strict|semantic|title|graph|temporal|facts/);
+  await expect(page.locator(".hit-snippet").first()).toContainText(/thermal|Alice|Apollo/i);
   await page.screenshot({ path: join(SHOTS, "test-command-palette.png") });
 });
 
@@ -74,7 +75,7 @@ test("memory inspector recalls with channel explanations and fact ledger", async
   await page.getByRole("button", { name: /^Recall$/ }).click();
   await expect(page.locator(".recall-output pre")).toContainText(/Apollo|Alice|thermal/i, { timeout: 15_000 });
   await expect(page.locator(".why-card").first()).toBeVisible();
-  await expect(page.locator(".channel-votes").first()).toContainText(/bm25|strict|semantic|title|graph|temporal|facts/);
+  await expect(page.locator(".channel-votes").first()).toContainText(/lexical|semantic|title|graph|temporal|facts|words|meaning|links|time/i);
   await expect(page.locator(".fact-list")).toContainText(/Alice|Apollo/i);
   await page.screenshot({ path: join(SHOTS, "test-inspector.png") });
 });

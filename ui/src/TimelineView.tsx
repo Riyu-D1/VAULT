@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { CalendarClock, CircleDot, Clock3, Search, UserRound } from "lucide-react";
 import type { MemoryFact, TimelineItem } from "./types";
-import { Badge, Button, EmptyState, Panel } from "./components";
+import { EmptyState, Panel } from "./components";
 import { baseName } from "./utils";
 
 export function TimelineView({
@@ -61,14 +61,14 @@ export function TimelineView({
     <div className="timeline-screen screen" data-testid="timeline-screen">
       <div className="view-header glass-header">
         <div>
-          <div className="eyebrow"><Clock3 size={13} /> temporal memory</div>
-          <h1>Facts over time</h1>
-          <p>Trace what changed, when it changed, and which note supplied the evidence.</p>
+          <h1>Timeline</h1>
         </div>
         <div className="header-actions">
-          <Button variant={status === "all" ? "primary" : "subtle"} size="sm" onClick={() => setStatus("all")}>All</Button>
-          <Button variant={status === "active" ? "primary" : "subtle"} size="sm" onClick={() => setStatus("active")}>Active</Button>
-          <Button variant={status === "superseded" ? "primary" : "subtle"} size="sm" onClick={() => setStatus("superseded")}>Superseded</Button>
+          <div className="segmented-control">
+            <button className={status === "all" ? "on" : ""} onClick={() => setStatus("all")}>All</button>
+            <button className={status === "active" ? "on" : ""} onClick={() => setStatus("active")}>Active</button>
+            <button className={status === "superseded" ? "on" : ""} onClick={() => setStatus("superseded")}>Superseded</button>
+          </div>
         </div>
       </div>
 
@@ -90,7 +90,7 @@ export function TimelineView({
             <div className="timeline-cards">
               {rows.map((item, i) => (
                 <motion.button layout key={`${item.path}-${i}`} className={`timeline-card ${item.status ?? "active"}`} onClick={() => onOpen(item.path)} whileHover={{ y: -2 }}>
-                  <div className="timeline-card-top"><b>{baseName(item.path)}</b><Badge tone={(item.status ?? "active") === "active" ? "green" : "amber"}>{item.status ?? "active"}</Badge></div>
+                  <div className="timeline-card-top"><b>{baseName(item.path)}</b></div>
                   <p>{item.text}</p>
                   <span>{item.path}</span>
                 </motion.button>

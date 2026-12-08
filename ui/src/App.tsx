@@ -7,13 +7,9 @@ import {
   Database,
   FileText,
   Import,
-  Moon,
   Network,
   Plus,
-  Search,
   Settings,
-  Sparkles,
-  Sun,
 } from "lucide-react";
 import { api, apiBase, setApiBase } from "./api";
 import { desktop, isTauri } from "./desktop";
@@ -48,7 +44,7 @@ import { MemoryInspector } from "./MemoryInspector";
 import { ImportView } from "./ImportView";
 import { SettingsView } from "./SettingsView";
 import { CommandPalette } from "./CommandPalette";
-import { Badge, Button, ProgressBar } from "./components";
+import { Button, ProgressBar } from "./components";
 import { baseName } from "./utils";
 
 const navItems: { id: View; label: string; icon: ReactNode; key: string }[] = [
@@ -96,19 +92,11 @@ function relatedFromGraph(path: string, graph: GraphData): Related {
 function Welcome({ onChoose, loading }: { onChoose: () => void; loading: boolean }) {
   return (
     <div className="welcome-screen" data-testid="welcome-screen">
-      <div className="welcome-orb one" /><div className="welcome-orb two" />
       <motion.div className="welcome-card" initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}>
         <div className="brand-mark"><Database size={27} strokeWidth={1.6} /></div>
-        <div className="eyebrow">local-first agent memory</div>
         <h1>VAULT</h1>
-        <p className="welcome-copy">A polished desktop memory layer for humans and agents: Markdown you own, hybrid recall you can inspect, and a graph that explains itself.</p>
-        <div className="welcome-features">
-          <div><Network size={16} /><b>WebGL graph</b><span>clusters · time · focus</span></div>
-          <div><Command size={16} /><b>⌘K recall</b><span>hybrid search with receipts</span></div>
-          <div><Sparkles size={16} /><b>Memory inspector</b><span>why anything was recalled</span></div>
-        </div>
-        <Button variant="primary" size="lg" onClick={onChoose} disabled={loading}><Plus size={17} /> Choose memory folder</Button>
-        <p className="welcome-note">No account. No telemetry. Markdown files remain the source of truth.</p>
+        <p className="welcome-copy">Choose the folder where your memory will live.</p>
+        <Button variant="primary" size="lg" onClick={onChoose} disabled={loading}><Plus size={17} /> Choose folder</Button>
       </motion.div>
     </div>
   );
@@ -273,7 +261,10 @@ export default function App() {
   }, [forceDemo]);
 
   const openNote = useCallback(async (path: string) => {
-    const normalized = path.endsWith(".md") ? path : `${path}.md`;
+    let normalized = path.endsWith(".md") ? path : `${path}.md`;
+    if (!notes.includes(normalized) && !normalized.includes("/")) {
+      normalized = notes.find((n) => n.endsWith(`/${normalized}`)) ?? normalized;
+    }
     if (demoMode || forceDemo) {
       const text = demoContents[normalized] ?? `---\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n\n# ${baseName(normalized)}\n\n`;
       demoContents[normalized] = text;
@@ -531,14 +522,12 @@ export default function App() {
 
       <footer className="status-bar">
         <div className="status-left">
-          <Badge tone={demoMode ? "amber" : "green"}>{demoMode ? "demo data" : "engine"}</Badge>
           <span>{stats?.files ?? notes.length} notes</span>
           <span>{stats?.links ?? graph.edges.length} links</span>
           <span>{facts.length} facts</span>
           {engineError && <span className="status-error">{engineError}</span>}
         </div>
         <div className="status-right">
-          <span><Search size={12} /> hybrid recall</span>
           <ProgressBar value={indexingProgress} />
           <span>{Math.round(indexingProgress * 100)}% indexed</span>
         </div>

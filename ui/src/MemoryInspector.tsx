@@ -5,13 +5,13 @@ import type { MemoryFact, MemoryStats, RecallResult, SearchHit } from "./types";
 import { Badge, Button, EmptyState, Panel } from "./components";
 
 const channelInfo: Record<string, { label: string; detail: string; icon: ReactNode }> = {
-  bm25: { label: "lexical", detail: "exact terms ranked with BM25 full-text search", icon: <Type size={13} /> },
-  strict: { label: "strict lexical", detail: "all important query terms matched together", icon: <Type size={13} /> },
-  vec: { label: "semantic", detail: "embedding similarity found meaning beyond exact words", icon: <Sparkles size={13} /> },
-  graph: { label: "graph", detail: "entity and wikilink neighbourhood contributed evidence", icon: <GitBranch size={13} /> },
-  temporal: { label: "temporal", detail: "date words or explicit time windows affected ranking", icon: <Layers size={13} /> },
+  bm25: { label: "words", detail: "exact terms ranked with BM25 full-text search", icon: <Type size={13} /> },
+  strict: { label: "exact words", detail: "all important query terms matched together", icon: <Type size={13} /> },
+  vec: { label: "meaning", detail: "embedding similarity found meaning beyond exact words", icon: <Sparkles size={13} /> },
+  graph: { label: "links", detail: "entity and wikilink neighbourhood contributed evidence", icon: <GitBranch size={13} /> },
+  temporal: { label: "time", detail: "date words or explicit time windows affected ranking", icon: <Layers size={13} /> },
   title: { label: "title", detail: "note title/path matched the query directly", icon: <FileText size={13} /> },
-  facts: { label: "typed facts", detail: "structured memory facts matched subject, predicate, or object", icon: <Database size={13} /> },
+  facts: { label: "facts", detail: "structured memory facts matched subject, predicate, or object", icon: <Database size={13} /> },
 };
 
 export function MemoryInspector({
@@ -59,20 +59,13 @@ export function MemoryInspector({
     <div className="inspector-screen screen" data-testid="inspector-screen">
       <div className="view-header glass-header">
         <div>
-          <div className="eyebrow"><Brain size={13} /> explainable memory</div>
-          <h1>Memory inspector</h1>
-          <p>Ask why something was recalled, inspect channel votes, and audit the evidence.</p>
-        </div>
-        <div className="stats-orbit">
-          <div><b>{stats?.activeFacts ?? 0}</b><span>active facts</span></div>
-          <div><b>{stats?.entities ?? 0}</b><span>entities</span></div>
-          <div><b>{stats?.observations ?? 0}</b><span>observations</span></div>
+          <h1>Inspector</h1>
         </div>
       </div>
 
       <div className="inspector-grid">
         <Panel className="recall-panel">
-          <div className="panel-heading"><HelpCircle size={16} /><div><h3>Recall interrogation</h3><p>Hybrid retrieval with receipts.</p></div></div>
+          <div className="panel-heading"><HelpCircle size={16} /><div><h3>Recall</h3></div></div>
           <div className="question-box">
             <textarea value={question} onChange={(e) => setQuestion(e.target.value)} aria-label="Recall question" />
             <Button variant="primary" onClick={run} disabled={busy}><Send size={15} /> {busy ? "Recalling…" : "Recall"}</Button>
@@ -85,13 +78,10 @@ export function MemoryInspector({
           ) : (
             <div className="recall-placeholder">Run recall to see the exact context block an agent receives.</div>
           )}
-          <div className="channel-legend">
-            {Object.entries(channelInfo).map(([id, c]) => <span key={id} title={c.detail}>{c.icon}{c.label}</span>)}
-          </div>
         </Panel>
 
         <Panel className="why-panel">
-          <div className="panel-heading"><Zap size={16} /><div><h3>Why recalled?</h3><p>Every hit carries its channel votes and provenance.</p></div></div>
+          <div className="panel-heading"><Zap size={16} /><div><h3>Evidence</h3></div></div>
           <div className="why-list">
             {hits.map((h, i) => <WhyCard key={`${h.path}-${i}`} hit={h} index={i} onOpen={onOpen} />)}
             {!hits.length && <EmptyState icon={<Search size={26} />} title="No recall hits yet" detail="The explanation cards appear after running a recall query." />}
@@ -99,7 +89,7 @@ export function MemoryInspector({
         </Panel>
 
         <Panel className="facts-panel">
-          <div className="panel-heading"><Database size={16} /><div><h3>Fact ledger</h3><p>Typed memory derived from Markdown evidence.</p></div></div>
+          <div className="panel-heading"><Database size={16} /><div><h3>Facts</h3></div></div>
           <div className="fact-filter"><Search size={14} /><input placeholder="Filter facts…" value={filter} onChange={(e) => setFilter(e.target.value)} /></div>
           <div className="fact-list">
             {filteredFacts.map((f) => (
@@ -135,7 +125,7 @@ function WhyCard({ hit, index, onOpen }: { hit: SearchHit; index: number; onOpen
           return <span key={c} title={info.detail}>{info.icon}{info.label}</span>;
         })}
       </div>
-      <div className="why-actions"><Button variant="subtle" size="sm" onClick={() => onOpen(hit.path)}>Open evidence</Button><small>score {hit.score.toFixed(3)}</small></div>
+      <div className="why-actions"><Button variant="subtle" size="sm" onClick={() => onOpen(hit.path)}>Open evidence</Button><small>{Math.round(hit.score * 100)}% match</small></div>
     </motion.article>
   );
 }

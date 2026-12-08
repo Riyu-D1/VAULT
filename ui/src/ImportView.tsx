@@ -73,18 +73,13 @@ export function ImportView({ defaultTarget, onImported }: { defaultTarget?: stri
     <div className="import-screen screen" data-testid="import-screen">
       <div className="view-header glass-header">
         <div>
-          <div className="eyebrow"><Import size={13} /> obsidian migration</div>
-          <h1>Import without duplication</h1>
-          <p>Markdown, frontmatter, tags, [[wikilinks]], and attachments — copied deterministically with a dry-run preview.</p>
+          <h1>Import</h1>
         </div>
-        <Badge tone="green"><ShieldCheck size={13} /> re-runnable</Badge>
       </div>
-
-      {!isTauri() && <Panel className="notice-panel">Browser preview mode: import actions are simulated here. In the signed desktop shell they use native folder pickers and the local filesystem.</Panel>}
 
       <div className="import-layout">
         <Panel className="import-form-panel">
-          <div className="panel-heading"><FolderSearch size={17} /><div><h3>Source and destination</h3><p>The source is never mutated.</p></div></div>
+          <div className="panel-heading"><FolderSearch size={17} /><div><h3>Source and destination</h3></div></div>
           <label className="field-label">Obsidian vault folder</label>
           <div className="path-picker"><input value={source} onChange={(e) => setSource(e.target.value)} placeholder="/path/to/Obsidian Vault" /><Button variant="subtle" size="sm" onClick={() => choose("source")}><FolderOpen size={14} /> Pick</Button></div>
           <label className="field-label">VAULT memory folder</label>
@@ -95,15 +90,6 @@ export function ImportView({ defaultTarget, onImported }: { defaultTarget?: stri
           </div>
           {error && <div className="error-box">{error}</div>}
           {message && <div className="success-box"><CheckCircle2 size={15} /> {message}</div>}
-          <div className="import-assurance">
-            <h4>Idempotency contract</h4>
-            <ul>
-              <li>Deterministic target: <code>Imported/&lt;vault name&gt;/…</code></li>
-              <li>SHA-256 identical files are skipped on repeat runs</li>
-              <li>Changed files update in place; no “copy (2)” duplicates</li>
-              <li>Hidden Obsidian internals and node_modules are ignored</li>
-            </ul>
-          </div>
         </Panel>
 
         <Panel className="import-preview-panel">
@@ -111,7 +97,7 @@ export function ImportView({ defaultTarget, onImported }: { defaultTarget?: stri
             <EmptyState icon={<FileArchive size={30} />} title="Preview appears here" detail="Run a dry-run before copying anything. VAULT counts notes, links, tags, attachments, and exact skips." />
           ) : (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
-              <div className="panel-heading"><ScanSearch size={17} /><div><h3>{plan.dryRun ? "Dry-run preview" : "Import result"}</h3><p>{plan.targetRoot}</p></div></div>
+              <div className="panel-heading"><ScanSearch size={17} /><div><h3>{plan.dryRun ? "Preview" : "Result"}</h3></div></div>
               <div className="import-stat-grid">
                 <div><b>{plan.notes}</b><span>notes</span></div>
                 <div><b>{plan.attachments}</b><span>attachments</span></div>
