@@ -34,7 +34,7 @@ TS_SYSTEMS = {"engram", "engram-bm25", "engram-vec", "naive-rag", "naive-fts",
               "fullctx", "oracle", "hindsight"}
 PY_SYSTEMS = {"mem0", "basic-memory", "hindsight-py", "graphiti"}
 PY_PACKAGES = {"mem0": "mem0ai", "basic-memory": "basic-memory",
-               "hindsight-py": "hindsight-all hindsight-client", "graphiti": "graphiti-core"}
+               "hindsight-py": "hindsight-client==1.3.0", "graphiti": "graphiti-core"}
 DEFAULT_SYSTEMS = ["engram", "naive-fts", "naive-rag", "fullctx", "mem0",
                    "basic-memory", "hindsight-py", "graphiti"]
 
@@ -80,6 +80,7 @@ def _items_lme() -> list[dict]:
         "type": it["question_type"] + ("/abs" if it["question_id"].endswith("_abs") else ""),
         "question": it["question"], "answer": it["answer"],
         "question_date": it["question_date"], "sessions": it["haystack_sessions"],
+        "dates": it["haystack_dates"],
     } for it in data]
 
 

@@ -11,3 +11,5 @@ bench/out/
 bench/charts/
 bench/kaggle/kaggle_out/
 test-results/
+__pycache__/
+*.py[cod]

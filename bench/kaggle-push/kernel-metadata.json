@@ -11,8 +11,6 @@
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [],
   "competition_sources": [],
-  "kernel_sources": [
-    "riyanshd1/engram-run-all-v2"
-  ],
+  "kernel_sources": [],
   "model_sources": []
 }
