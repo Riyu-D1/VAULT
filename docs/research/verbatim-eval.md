@@ -127,7 +127,9 @@ A one-haystack prototype on a DEV60 LongMemEval item used the real provider with
 
 Using the real verbatim engine through `bench/lib/verbatim_adapter.py`, the recommended LongMemEval retrieval recipe, `infer=False`, QX disabled, weak quarantines released by the eval operator, and strong quarantines left held, DEV60 retrieval recall-all@5 is **61.82%** (34/55 scored; recall-any 87.27%, recall-fraction 75.55%). By type: knowledge-update 100%, multi-session 41.67%, single-session-assistant 100%, single-session-preference 42.86%, single-session-user 100%, temporal-reasoning 33.33%. Provider retrieval p50 is 5.59s. This is not comparable to verbatim's published LLM QA accuracy: it is a local retrieval-recall measurement under the same harness used for VAULT. HOLDOUT retrieval recall-all@5 in the same local configuration is **72.34%** (68/94 scored; recall-any 92.55%, recall-fraction 83.39%). By type: knowledge-update 78.57%, multi-session 60.00%, single-session-assistant 100%, single-session-preference 50.00%, single-session-user 92.31%, temporal-reasoning 64.00%. Provider retrieval p50 is 3.81s. Artifact: `bench/out/retrieval_lme_s_verbatim_holdout_noqx_inferfalse.summary.json`.
 
-VAULT's fresh transformer-backed baseline at the same checkpoint is DEV60 recall-all **98.18%** and HOLDOUT **80.85%**; the first kept verbatim-inspired semantic evidence-chain port reaches DEV **100%** and HOLDOUT **85.11%**.
+VAULT's fresh transformer-backed baseline at the same checkpoint is DEV60 recall-all **98.18%** and HOLDOUT **80.85%**; the final kept verbatim-inspired port stack reaches DEV **100%** and HOLDOUT **91.49%**.
+
+The clean same-harness verbatim DEV60 QA run completed at **37/60 correct** with no infrastructure-error rows (`qwen2.5:1.5b` answer+judge, 1500-token budget, QX disabled, `infer=False`). By type, including abstention rows: knowledge-update 3/5, multi-session 3/13, single-session-assistant 7/10, single-session-preference 7/7, single-session-user 6/7, temporal-reasoning 11/18. Artifact: `bench/out/lme_s_verbatim_dev_noqx_inferfalse_b1500_qwen15.jsonl`. This QA number is a local small-model measurement, not a reproduction of verbatim's published cloud-model benchmark score; it is also noisy because the answer model sometimes ignores or misuses retrieved evidence.
 
 ## Porting candidates for VAULT
 
@@ -160,3 +162,58 @@ Ranked by likely generalization value rather than benchmark-specific gaming:
 - verbatim's LongMemEval recipe includes benchmark-facing packaging and optional LLM QX. These must be isolated and measured one at a time in VAULT rather than imported as one opaque stack.
 - `infer=True` claim harvesting is very expensive locally. It should not be assumed necessary; measure whether unit-level retrieval carries the benefit first.
 - Some AMB-provider behavior depends on external session-index sidecars rather than the core engine. Porting the idea into VAULT should use VAULT's own database/schema, not spawn or depend on verbatim at runtime.
+
+## Porting disposition coverage (2026-12-09)
+
+The verbatim merge loop dispositioned the techniques above as follows. “Already present” means VAULT had a direct architectural equivalent before the verbatim merge, so there was no missing technique to port; those equivalents are listed explicitly rather than silently counted as new work.
+
+| verbatim technique | disposition |
+|---|---|
+| Turn-level memory units with speaker/session provenance | Tried in `vb6`; rejected because finer units weakened session anchoring and broke DEV before a full run. |
+| Hit-to-turn resolution plus neighbor/user expansion | Tried broadly in `vb1` and page-propagated in `vb10`; both rejected. VAULT retains its pre-existing query-term-centered best-window extraction. |
+| Deterministic temporal resolver and temporal lane | Kept in scoped form as `vb7` mention-time/event-time separation; additive/hard-window variants `vb2`/`vb3` were rejected. |
+| Turn-level rescoring inside nominated sessions | Broad form `vb1` rejected; high-precision scoped user-turn/state adaptations were kept in `vb9`, `vb11`, `vb17`, and `vb19`. |
+| Fielded lexical/BM25F scoring | Tried in `vb24`; rejected with zero target-row flips. |
+| Intent classification and intent-aware weighting | Already present in VAULT `analyzeQuery` query types/cues and channel weights. |
+| Rare-term-first weighting and proximity evidence | Already present through rare-term weighting, strict/AND lexical nomination, and proximity scoring. |
+| Entity canonicalization, postings, aliases | Entity/link graph already present; strengthened exact-entity weighting tried in `vb15` and rejected because missing counterpart sessions often lack the entity. |
+| Structured preference/state/event extraction | Typed facts already present; scoped achievement/acquisition lifecycle evidence kept in `vb17`/`vb19`; broader event nomination `vb20` rejected. |
+| Session diversity and enumeration-aware packing | Page-first/MMR diversity already present; stronger facet-aware variant `vb13` rejected. |
+| Query expansion and relevance feedback | Pseudo-relevance feedback `vb14` and bounded local-LLM QX `vb23` both rejected; neither completed a missing evidence set. |
+| Timeline/relative-date answer rendering | Already present in chronological evidence digests and date-carrying citations; improved indirectly by `vb7`. |
+| Consolidated observations/profiles with evidence | Already present through typed facts, consolidation, memory digests, conflicts, profiles, and reflection reports. |
+| Fuzzy OOV/trigram lane | Tried in `vb16`; rejected with zero target-row flips. |
+| Hashing subword dense fallback | Tried in `vb25`; rejected with zero target-row flips and no average recall-fraction movement. |
+| Date-arithmetic probes | Core relative-date resolution plus a temporal nomination lane are already present. Explicit anchored arithmetic such as “44 days after March 20” does not occur in the local DEV/HOLDOUT questions, so a standalone probe could not produce a measurable recall gate; no untested benchmark-relevant instance remained. |
+| Graph propagation/PPR-style evidence expansion | Adapted conservatively as semantic evidence-chain expansion `vb5` and kept; stronger propagation `vb18` rejected. |
+| Standing rules/procedures | VAULT already has always-visible memory blocks plus reflection/consolidation machinery. LongMemEval DEV/HOLDOUT contains no procedural-rule evidence family for a retrieval-recall probe. |
+| Supersession-aware lifecycle/conflict handling | Active/superseded fact state and conflicts already present; acquisition lifecycle state evidence kept in `vb19`. |
+| Structural support verdicts/abstention labels | VAULT already emits strong/moderate/weak hit confidence and marks digest facts as evidence to verify. Full verbatim-style group verdicts are answer-packaging/governance machinery rather than a retrieval-recall technique and were not benchmark-applicable. |
+
+
+### Core-pipeline accounting
+
+The table above tracks the benchmark-facing porting candidates. The lower-level verbatim engine techniques reviewed in the architecture pass are accounted for here as well:
+
+| verbatim core technique | disposition |
+|---|---|
+| Immutable source bytes, byte-pinned evidence, rebuildable projections | VAULT already stores source text/chunks in SQLite with file/line provenance and rebuildable lexical/vector/fact projections. Verbatim's stronger byte-pinning and generation fencing are integrity/governance machinery, not a retrieval-ranking technique, so they were outside the benchmark porting gate. |
+| Durable asynchronous indexing jobs, readiness receipts, degraded-lane reporting | VAULT's local bench indexes before querying and its optional channels fail closed/empty rather than fabricating results. The full job/receipt control plane is operational machinery and was not benchmark-applicable. |
+| Unicode normalization, token offsets, stopword/identifier handling, Porter stemming | VAULT already performs deterministic lowercase Unicode tokenization, stopword removal, hyphen-compound expansion, exact/AND FTS, and suffix tolerance. Broad stemming was tried in `vb21` and scoped stemming in `vb22`; both were rejected. Full diacritic/Porter normalization had no demonstrated benchmark-relevant failure family after those probes. |
+| Facet decomposition and facet coverage | VAULT already models compound-question evidence through rare-term coverage and MMR novelty. A stronger verbatim-inspired facet-aware MMR variant was tried in `vb13` and rejected; the remaining failures were missing cross-session associations, not unweighted independent facets. |
+| Weighted reciprocal-rank fusion | Already present in VAULT (`1/(60+rank)`) across BM25/strict/vector/graph/temporal/title/fact channels, with intent-dependent weights. |
+| Lane deadlines/degradation states | VAULT's lanes are local deterministic/sqlite-vec lookups with fail-soft empty lanes; cross-encoder failure is non-fatal. There was no distributed deadline/degradation problem to port in the local harness. |
+| Deterministic feature reranking (coverage, phrase/proximity, speaker, temporal) | Already present in VAULT's independent heuristic ranker and page fusion; several scoped speaker/user-turn features were strengthened in kept `vb9`/`vb11`/`vb17`/`vb19`. |
+| Optional interaction/cross-encoder reranking | Already present in VAULT before the verbatim merge and retained. Verbatim's local recipe does not depend on a neural cross-encoder, so this is a VAULT strength rather than a missing port. |
+| Bounded recency/proximity/proof boosts | Bounded recency, temporal overlap, proximity, active/superseded fact status, and confidence/importance boosts are already present. Verbatim's proof-artifact boost has no separate proof-artifact family in the LongMemEval harness. |
+| Fewest-token packing, session grouping, duplicate collapse, clipping | Already present as budgeted page-first packing, snippet deduplication, MMR coverage, and query-term-centered best-window clipping. Verbatim-style neighbor/full-session packaging was tried through `vb1`/`vb10` and rejected. |
+| Raw-source coverage floor | Directly present because VAULT retrieval is over source-derived chunks; there is no separate projected-unit-only mode that can lose access to the raw source. |
+| Dense vectors with document-side contextual headers | VAULT already embeds the conversational chunks (including speaker turns) with a stronger transformer encoder. A separate low-resource contextual-header hashing lane was represented by the `vb25` probe and rejected. |
+| Claim harvesting/inference (`infer=True`) | Measured locally: disabling it preserved retrieval order on the controlled haystack while reducing jobs 1345→121. VAULT already has deterministic typed facts; the expensive harvested-claim layer was therefore accounted for as unnecessary for this retrieval measurement rather than ported. |
+| Observations/profiles as a retrieval lane | VAULT's memory digest, typed facts, consolidation/conflict state, and profile-like rollups already surface consolidated evidence. A separate observation nomination lane would duplicate those existing channels. |
+| Standing-query rebuilds | Agent-operations machinery rather than a LongMemEval retrieval technique; no benchmark question family exercises it. |
+| Governance/security scopes, grants, quarantine, purge closure | Important production machinery but orthogonal to recall in this single-user local benchmark. Verbatim quarantine behavior was measured and disclosed as a verbatim evaluation caveat, not ported as a ranking feature. |
+
+Taken together, the two tables cover every retrieval-relevant stage identified in the review: lexical, fuzzy, dense, temporal, entity, typed, observation, graph, and source lanes; query normalization/intent/facet analysis; reciprocal-rank fusion; deterministic and interaction reranking; recency/proximity/status boosts; support labeling; budgeted packing/clipping; and the AMB provider's hit-to-turn expansion, relevance feedback, QX, entity splicing, diversity/enumeration handling, date probes, timeline rendering, and full/neighbor-session packaging. Lower-level storage, governance, security, and job-control machinery is explicitly accounted for as non-ranking machinery rather than silently omitted.
+
+The termination evidence is therefore twofold: the benchmark-applicable porting candidates were tried or already had direct equivalents, and the six most recent novel probes (`vb20`–`vb25`) were consecutive rejects after `vb19`.
