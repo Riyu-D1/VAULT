@@ -108,11 +108,11 @@ function requestFor(item: LmeItem, workRoot: string, mode: "ensure" | "retrieve"
 }
 
 export async function verbatimEnsure(item: LmeItem, workRoot: string, opts: VerbatimOptions = {}): Promise<VerbatimResult> {
-  return await runAdapter(requestFor(item, workRoot, "ensure", opts), opts.timeoutMs ?? 20 * 60 * 1000);
+  return await runAdapter(requestFor(item, workRoot, "ensure", opts), opts.timeoutMs ?? Number(process.env.VERBATIM_TIMEOUT_MS || 20 * 60 * 1000));
 }
 
 export async function verbatimRetrieve(item: LmeItem, workRoot: string, opts: VerbatimOptions = {}): Promise<VerbatimResult> {
-  return await runAdapter(requestFor(item, workRoot, "retrieve", opts), opts.timeoutMs ?? 20 * 60 * 1000);
+  return await runAdapter(requestFor(item, workRoot, "retrieve", opts), opts.timeoutMs ?? Number(process.env.VERBATIM_TIMEOUT_MS || 20 * 60 * 1000));
 }
 
 /** Parallel pre-ingest independent LongMemEval haystacks. Retrieval remains
