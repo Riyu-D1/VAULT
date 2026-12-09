@@ -28,6 +28,7 @@ const { values: args } = parseArgs({
     stride: { type: "string", default: "1" },
     offset: { type: "string", default: "0" },
     limit: { type: "string" },
+    qid: { type: "string" },
     subset: { type: "string" },
     dev: { type: "boolean", default: false },
     lmeSplit: { type: "string", default: "" },
@@ -228,7 +229,11 @@ async function runLme() {
   } else if (!devIds && args.lmeSplit === "holdout") {
     source = data.filter((_, i) => i % 5 === 0);
   }
-  const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
+  const qids = args.qid ? new Set(args.qid.split(",")) : null;
+  const items = source
+    .filter((it) => !qids || qids.has(it.question_id))
+    .filter((_, i) => (i + offset) % stride === 0)
+    .slice(0, limit);
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
   const outFile = join(OUT, `${runName}.jsonl`);
