@@ -587,6 +587,33 @@ function applySemanticEvidenceChain(db: EngramDB, pages: PageCandidate[]): void 
   }
 }
 
+/** Promote at most one page with repeated independent dense support. Verbatim
+ * treats dense retrieval as a peer lane over contiguous evidence blocks rather
+ * than letting isolated embedding hits be erased by lexical/cross-encoder
+ * noise. A single dense head is too noisy to guarantee a final slot (vb4), so
+ * this adaptation requires a cluster: several chunks in the same page, a strong
+ * best hit, and a clearly larger dense mass than any competing page. */
+function applyDenseConsensus(pages: PageCandidate[], vecRanks: ChannelRanks, analysis: QueryAnalysis): void {
+  if (!vecRanks.size || pages.length < 3) return;
+  if (!(analysis.type === "general" || analysis.type === "preference" || analysis.type === "lookup")) return;
+  const scored: { page: PageCandidate; mass: number; bestRank: number }[] = [];
+  for (const page of pages) {
+    const ranks = page.chunks
+      .map((c) => vecRanks.get(c.id))
+      .filter((r): r is number => r !== undefined && r <= 40)
+      .sort((a, b) => a - b);
+    if (ranks.length < 3 || ranks[0] > 10) continue;
+    const mass = ranks.reduce((sum, r) => sum + 1 / (r + 3), 0);
+    if (mass >= 0.45) scored.push({ page, mass, bestRank: ranks[0] });
+  }
+  scored.sort((a, b) => b.mass - a.mass || a.bestRank - b.bestRank);
+  const top = scored[0];
+  if (!top) return;
+  const second = scored[1];
+  if (second && top.mass < second.mass * 1.25) return;
+  top.page.final *= 1 + 0.5 * Math.min(1, top.mass / 0.75);
+}
+
 async function packHits(
   db: EngramDB,
   query: string,
@@ -645,6 +672,7 @@ ${p.rep.text}`));
         }
       }
       applySemanticEvidenceChain(db, pages);
+      applyDenseConsensus(pages, channels.vec, analysis);
       pages.sort((a, b) => b.final - a.final);
     }
   }
