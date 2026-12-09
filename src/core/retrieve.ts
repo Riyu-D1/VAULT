@@ -517,8 +517,20 @@ function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): 
   return hit ? 1 : 0;
 }
 
+function monetaryParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && (analysis.cues.numeric || analysis.type === "count") && analysis.terms.some((t) => ["money", "spend", "spent", "cost", "paid", "price"].includes(t)))) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  const hit = lines.some((line) => {
+    const payment = /\b(?:paid|spent)\b[^.\n]{0,45}\$\d|\$\d+[^.\n]{0,45}\b(?:paid|spent)\b/i.test(line);
+    const context = analysis.rareTerms.some((t) => t.length >= 4 && termInText(t, line.toLowerCase())) || /\battended\b/i.test(line);
+    return payment && context;
+  });
+  return hit ? 1 : 0;
+}
+
 function typedEpisodicEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
-  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis));
+  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis), monetaryParticipationEvidence(chunk, analysis));
 }
 
 function escapeRe(s: string): string {
