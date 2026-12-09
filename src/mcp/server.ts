@@ -18,6 +18,10 @@ import {
   listNotes,
 } from "../core/vault.js";
 import { loadConfig } from "../core/db.js";
+import { remember, listFacts, memoryStats, entityProfile } from "../core/memory.js";
+import { retainMemory, recallMemory, reflectMemory, listMemoryBanks, listConflicts, writeMemoryBlock, listMemoryBlocks } from "../core/agentMemory.js";
+import { unlinkedMentions, autoLinkSuggestions, queryProperties } from "../core/obsidian.js";
+import { fileHistory, restoreFile, snapshot } from "../core/history.js";
 
 const txt = (o: unknown) => ({ content: [{ type: "text" as const, text: String(o) }] });
 const json = (o: unknown) => txt(JSON.stringify(o, null, 0));
@@ -160,6 +164,138 @@ export function createMcpServer(idx: VaultIndexer): McpServer {
       const notes = listNotes(idx, prefix ?? "");
       return json({ notes, count: notes.length });
     }
+  );
+
+  srv.registerTool(
+    "remember",
+    {
+      description: "Durable user memory write, stored as provenance-rich Markdown in the daily note.",
+      inputSchema: { content: z.string(), date: z.string().optional() },
+    },
+    async ({ content, date }) => json(remember(idx, content, date))
+  );
+
+  srv.registerTool(
+    "memory_facts",
+    {
+      description: "List structured memory facts, optionally filtered by entity/status.",
+      inputSchema: { entity: z.string().optional(), status: z.string().optional(), limit: z.number().int().max(500).default(100) },
+    },
+    async ({ entity, status, limit }) => json(listFacts(idx.db, { entity, status, limit }))
+  );
+
+  srv.registerTool(
+    "entity_profile",
+    {
+      description: "Facts and consolidated observations about one entity.",
+      inputSchema: { entity: z.string() },
+    },
+    async ({ entity }) => json(entityProfile(idx.db, entity))
+  );
+
+  srv.registerTool(
+    "memory_stats",
+    {
+      description: "Counts of facts, active/superseded memory, observations, and entities.",
+      inputSchema: {},
+    },
+    async () => json(memoryStats(idx.db))
+  );
+
+  srv.registerTool(
+    "retain",
+    {
+      description: "Hindsight-style retain: write content to a named memory bank with agent/source provenance.",
+      inputSchema: {
+        bank: z.string(), content: z.string(), agent: z.string().optional(),
+        source_type: z.string().optional(), source_ref: z.string().optional(), timestamp: z.string().optional(),
+      },
+    },
+    async (args) => json(retainMemory(idx, { bank: args.bank, content: args.content, agent: args.agent, sourceType: args.source_type, sourceRef: args.source_ref, timestamp: args.timestamp }))
+  );
+
+  srv.registerTool(
+    "memory_recall",
+    {
+      description: "Recall a named per-agent memory bank with provenance-preserving evidence.",
+      inputSchema: { bank: z.string(), question: z.string(), agent: z.string().optional(), budget_tokens: z.number().int().min(64).max(32000).default(2048) },
+    },
+    async ({ bank, question, agent, budget_tokens }) => json(await recallMemory(idx, bank, question, { agent, budgetTokens: budget_tokens }))
+  );
+
+  srv.registerTool(
+    "reflect",
+    {
+      description: "Consolidate a memory bank and produce a deterministic conflict/state reflection.",
+      inputSchema: { bank: z.string(), topic: z.string().optional(), agent: z.string().optional(), persist: z.boolean().default(false) },
+    },
+    async ({ bank, topic, agent, persist }) => json(reflectMemory(idx, bank, { topic, agent, persist }))
+  );
+
+  srv.registerTool(
+    "write_memory_block",
+    {
+      description: "Create or update a Letta-style always-visible labeled memory block in a bank.",
+      inputSchema: { bank: z.string(), label: z.string(), value: z.string(), agent: z.string().optional(), description: z.string().optional(), read_only: z.boolean().optional() },
+    },
+    async ({ bank, label, value, agent, description, read_only }) => json(writeMemoryBlock(idx, bank, label, value, { agent, description, readOnly: read_only }))
+  );
+
+  srv.registerTool(
+    "memory_blocks",
+    { description: "List always-visible labeled memory blocks in a bank.", inputSchema: { bank: z.string() } },
+    async ({ bank }) => json(listMemoryBlocks(idx, bank))
+  );
+
+  srv.registerTool(
+    "memory_banks",
+    { description: "List memory banks, fact counts, and access policy.", inputSchema: {} },
+    async () => json(listMemoryBanks(idx))
+  );
+
+  srv.registerTool(
+    "memory_conflicts",
+    { description: "List open contradictory memory values with provenance.", inputSchema: { bank: z.string().optional() } },
+    async ({ bank }) => json(listConflicts(idx, bank))
+  );
+
+  srv.registerTool(
+    "unlinked_mentions",
+    { description: "Obsidian-style unlinked mentions of a note title.", inputSchema: { path: z.string() } },
+    async ({ path }) => json(unlinkedMentions(idx.db, path.endsWith(".md") ? path : `${path}.md`))
+  );
+
+  srv.registerTool(
+    "autolink_suggestions",
+    { description: "Exact-title unlinked mentions that can be converted to wikilinks, with confidence and reason.", inputSchema: { path: z.string() } },
+    async ({ path }) => json(autoLinkSuggestions(idx.db, path.endsWith(".md") ? path : `${path}.md`))
+  );
+
+  srv.registerTool(
+    "query_properties",
+    {
+      description: "Bases-style structured query over Markdown YAML properties.",
+      inputSchema: { path: z.string().optional(), tag: z.string().optional(), where: z.record(z.string(), z.unknown()).optional(), sort: z.string().optional(), limit: z.number().int().max(5000).optional() },
+    },
+    async (args) => json(queryProperties(idx.db, args))
+  );
+
+  srv.registerTool(
+    "note_history",
+    { description: "Git-backed version history for a note.", inputSchema: { path: z.string() } },
+    async ({ path }) => json(fileHistory(idx, path))
+  );
+
+  srv.registerTool(
+    "snapshot_note",
+    { description: "Commit a git-backed snapshot of one note or the vault.", inputSchema: { path: z.string().optional(), message: z.string().optional() } },
+    async ({ path, message }) => json(snapshot(idx, path, message))
+  );
+
+  srv.registerTool(
+    "restore_note",
+    { description: "Undo/restore a note to a git revision; the restore is itself committed.", inputSchema: { path: z.string(), sha: z.string() } },
+    async ({ path, sha }) => json(restoreFile(idx, path, sha))
   );
 
   srv.registerTool(

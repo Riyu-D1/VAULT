@@ -3,7 +3,7 @@ import * as sqliteVec from "sqlite-vec";
 import { mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export interface FileRow {
   path: string;
@@ -116,6 +116,11 @@ export class EngramDB {
         confidence REAL NOT NULL DEFAULT 0.6,
         importance REAL NOT NULL DEFAULT 0.5,
         source TEXT NOT NULL DEFAULT 'note',
+        bank TEXT NOT NULL DEFAULT '',
+        agent TEXT NOT NULL DEFAULT '',
+        source_type TEXT NOT NULL DEFAULT '',
+        source_ref TEXT NOT NULL DEFAULT '',
+        written_at TEXT,
         supersedes INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_facts_date ON facts(date);
@@ -159,6 +164,40 @@ export class EngramDB {
       );
       CREATE INDEX IF NOT EXISTS idx_entity_edges_a ON entity_edges(entity_a);
       CREATE INDEX IF NOT EXISTS idx_entity_edges_b ON entity_edges(entity_b);
+      CREATE TABLE IF NOT EXISTS conflicts(
+        id INTEGER PRIMARY KEY,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        objects_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        UNIQUE(subject,predicate,objects_json)
+      );
+      CREATE INDEX IF NOT EXISTS idx_conflicts_key ON conflicts(subject,predicate,status);
+      CREATE TABLE IF NOT EXISTS fact_history(
+        id INTEGER PRIMARY KEY,
+        fact_id INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        object TEXT NOT NULL,
+        valid_from TEXT,
+        valid_to TEXT,
+        changed_at TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        bank TEXT NOT NULL DEFAULT '',
+        agent TEXT NOT NULL DEFAULT '',
+        UNIQUE(fact_id,status,object,reason)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fact_history_fact ON fact_history(fact_id,changed_at);
+      CREATE TABLE IF NOT EXISTS assets(
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        mime TEXT NOT NULL DEFAULT ''
+      );
       CREATE TABLE IF NOT EXISTS summaries(
         scope TEXT NOT NULL,
         path TEXT NOT NULL,
@@ -168,6 +207,7 @@ export class EngramDB {
     `);
     this.migrateV2();
     this.migrateV3();
+    this.migrateV4();
     this.db
       .prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)")
       .run(String(SCHEMA_VERSION));
@@ -230,6 +270,55 @@ export class EngramDB {
     `);
   }
 
+  private migrateV4() {
+    const cols = (this.db.prepare("PRAGMA table_info(facts)").all() as { name: string }[]).map((c) => c.name);
+    const add = (name: string, ddl: string) => {
+      if (!cols.includes(name)) this.db.exec(`ALTER TABLE facts ADD COLUMN ${ddl}`);
+    };
+    add("bank", "bank TEXT NOT NULL DEFAULT ''");
+    add("agent", "agent TEXT NOT NULL DEFAULT ''");
+    add("source_type", "source_type TEXT NOT NULL DEFAULT ''");
+    add("source_ref", "source_ref TEXT NOT NULL DEFAULT ''");
+    add("written_at", "written_at TEXT");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS conflicts(
+        id INTEGER PRIMARY KEY,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        objects_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        UNIQUE(subject,predicate,objects_json)
+      );
+      CREATE INDEX IF NOT EXISTS idx_conflicts_key ON conflicts(subject,predicate,status);
+      CREATE TABLE IF NOT EXISTS fact_history(
+        id INTEGER PRIMARY KEY,
+        fact_id INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        object TEXT NOT NULL,
+        valid_from TEXT,
+        valid_to TEXT,
+        changed_at TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        bank TEXT NOT NULL DEFAULT '',
+        agent TEXT NOT NULL DEFAULT '',
+        UNIQUE(fact_id,status,object,reason)
+      );
+      CREATE INDEX IF NOT EXISTS idx_fact_history_fact ON fact_history(fact_id,changed_at);
+      CREATE TABLE IF NOT EXISTS assets(
+        path TEXT PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        hash TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        mime TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_facts_bank ON facts(bank,agent,status);
+    `);
+  }
+
   clearFileData(path: string) {
     this.db.prepare("DELETE FROM files WHERE path=?").run(path); // cascades chunks
     this.db.prepare("DELETE FROM links WHERE src_path=?").run(path);
@@ -257,6 +346,8 @@ export class EngramDB {
       links: q("SELECT count(*) c FROM links").c,
       tags: q("SELECT count(DISTINCT tag) c FROM tags").c,
       entities: q("SELECT count(*) c FROM entities").c,
+      assets: q("SELECT count(*) c FROM assets").c,
+      conflicts: q("SELECT count(*) c FROM conflicts WHERE status='open'").c,
     };
   }
 
@@ -326,18 +417,30 @@ export function vaultConfigPath(vaultRoot: string): string {
   return join(engramDirFor(vaultRoot), "config.json");
 }
 
+export interface BankPolicy {
+  readers?: string[];
+  writers?: string[];
+  public?: boolean;
+}
+
 export interface VaultConfig {
   dailyFolder: string;
   templatesFolder: string;
   ignoreDirs: string[];
   embedModel: string;
+  memoryFolder: string;
+  banks: Record<string, BankPolicy>;
+  gitAutoCommit: boolean;
 }
 
 export const DEFAULT_CONFIG: VaultConfig = {
   dailyFolder: "Daily",
-  templatesFolder: ".engram/templates",
+  templatesFolder: "Templates",
   ignoreDirs: [".obsidian", ".git", ".engram", "node_modules", ".trash"],
   embedModel: "Snowflake/snowflake-arctic-embed-s",
+  memoryFolder: "memory",
+  banks: {},
+  gitAutoCommit: false,
 };
 
 export function loadConfig(vaultRoot: string): VaultConfig {

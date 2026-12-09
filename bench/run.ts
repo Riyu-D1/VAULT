@@ -27,7 +27,7 @@ import {
 } from "./lib/judge.js";
 import { ollamaChat, countTokens } from "./lib/llm.js";
 import { SYSTEMS, type CtxResult } from "./lib/systems.js";
-import { loadLmeDev100Ids, loadLocomoDev50Ids } from "./lib/devsubsets.js";
+import { loadLmeDev100Ids, loadLmeDev60Ids, loadLocomoDev50Ids } from "./lib/devsubsets.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 // BENCH_WORK_DIR / BENCH_OUT_DIR redirect scratch vaults + results so a cloned
@@ -48,6 +48,7 @@ const { values: args } = parseArgs({
     // --subset N: first N questions (stride 1) — quick smoke runs on Kaggle/CI.
     subset: { type: "string" },
     dev: { type: "boolean", default: false },
+    lmeSplit: { type: "string", default: "" },
     concurrency: { type: "string", default: "1" },
     resume: { type: "boolean", default: true },
     tag: { type: "string" },
@@ -123,7 +124,7 @@ async function withVault<T>(dir: string, embed: boolean, fn: (idx: VaultIndexer)
     return await fn(idx);
   } finally {
     idx.stop();
-    rmSync(dir, { recursive: true, force: true });
+    if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -145,7 +146,13 @@ async function runLme() {
   const data = loadLongMemEval(args.dataset === "lme_oracle" ? "oracle" : "s");
   const done = doneIds();
   const devIds = args.dev ? loadLmeDev100Ids() : null;
-  const source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  let source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  if (!devIds && args.lmeSplit === "dev") {
+    const ids = loadLmeDev60Ids();
+    source = data.filter((it) => ids.has(it.question_id));
+  } else if (!devIds && args.lmeSplit === "holdout") {
+    source = data.filter((_, i) => i % 5 === 0);
+  }
   const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
   const todo = items.filter((it) => !done.has(it.question_id));
   console.log(`[${runName}] ${todo.length} questions to run (of ${items.length} selected)`);
@@ -163,17 +170,30 @@ async function runLme() {
       if (args.system === "fullctx" || args.system === "oracle" || args.system === "hindsight") {
         await runLmeExternal(item, now, isAbs);
       } else {
-        const dir = vaultFromLme(WORK, item);
-        // naive-fts and bm25 ablation never touch vectors — skip embeddings
-        const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
-        await withVault(dir, needsVec, async (idx) => {
-          const ctx = await system.getContext(idx, item.question, {
+        if (!system.needsIndex) {
+          const ctx = await system.getContext(null, item.question, {
             now,
             questionDate: item.question_date,
             budgetTokens: budget,
+            lmeItem: item,
+            workDir: WORK,
           });
           await answerAndJudge(item, now, isAbs, ctx);
-        });
+        } else {
+          const dir = vaultFromLme(WORK, item);
+          // naive-fts and bm25 ablation never touch vectors — skip embeddings
+          const needsVec = !["naive-fts", "engram-bm25"].includes(args.system!);
+          await withVault(dir, needsVec, async (idx) => {
+            const ctx = await system.getContext(idx, item.question, {
+              now,
+              questionDate: item.question_date,
+              budgetTokens: budget,
+              lmeItem: item,
+              workDir: WORK,
+            });
+            await answerAndJudge(item, now, isAbs, ctx);
+          });
+        }
       }
     } catch (e) {
       record({
@@ -198,17 +218,29 @@ async function runLme() {
   });
 }
 
+function fullContextTokenCap(): number {
+  // vLLM rejects prompts above --max-model-len. The full-context baseline must
+  // therefore track the actually started server's context window rather than
+  // blindly sending 24k tokens (which produced all-ERROR rows with ctxTokens=0
+  // on the 32B/2xT4 Kaggle configuration).
+  const configured = Number(process.env.BENCH_FULLCTX_TOKENS || 24000);
+  const serverCtx = Number(process.env.BENCH_EFFECTIVE_MAX_CTX || 0);
+  const reserve = Number(process.env.BENCH_FULLCTX_RESERVE_TOKENS || 1536);
+  if (!serverCtx) return configured;
+  return Math.max(1024, Math.min(configured, serverCtx - reserve));
+}
+
 async function runLmeExternal(item: LmeItem, now: Date, isAbs: boolean) {
   let ctx: CtxResult;
   if (args.system === "fullctx") {
     const t0 = Date.now();
     const text = lmeContextText(item, args.dataset === "lme_oracle" ? "oracle" : "full");
-    const trimmed = trimToBudget(text, 24000);
+    const trimmed = trimToBudget(text, fullContextTokenCap());
     ctx = { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
   } else if (args.system === "oracle") {
     const t0 = Date.now();
     const text = lmeContextText(item, "oracle");
-    const trimmed = trimToBudget(text, 24000);
+    const trimmed = trimToBudget(text, fullContextTokenCap());
     ctx = { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
   } else {
     // hindsight REST
@@ -217,20 +249,43 @@ async function runLmeExternal(item: LmeItem, now: Date, isAbs: boolean) {
   await answerAndJudge(item, now, isAbs, ctx);
 }
 
+function tailWithinBudget(text: string, maxTokens: number): string {
+  if (countTokens(text) <= maxTokens) return text;
+  let lo = 0;
+  let hi = text.length;
+  let best = "";
+  while (lo <= hi) {
+    const chars = Math.floor((lo + hi) / 2);
+    const candidate = text.slice(text.length - chars);
+    if (countTokens(candidate) <= maxTokens) {
+      best = candidate;
+      lo = chars + 1;
+    } else {
+      hi = chars - 1;
+    }
+  }
+  return best;
+}
+
 function trimToBudget(text: string, maxTokens: number): string {
   if (countTokens(text) <= maxTokens) return text;
-  // truncate oldest sessions: keep the tail of the formatted history
-  const parts = text.split("\n\nSession Date: ");
-  const kept: string[] = [parts[0].startsWith("Session Date:") ? "" : parts.shift()!];
+  const sessions = text
+    .split("\n\nSession Date: ")
+    .map((part, i) => (i === 0 ? part : `Session Date: ${part}`));
+  const kept: string[] = [];
   let used = 0;
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const t = countTokens(parts[i]);
-    if (used + t > maxTokens) break;
-    kept.push(parts[i]);
-    used += t;
+  for (let i = sessions.length - 1; i >= 0; i--) {
+    const joiner = kept.length ? 2 : 0;
+    const cost = countTokens(sessions[i]) + joiner;
+    if (used + cost <= maxTokens) {
+      kept.unshift(sessions[i]);
+      used += cost;
+      continue;
+    }
+    if (!kept.length) return tailWithinBudget(sessions[i], maxTokens);
+    break;
   }
-  kept.reverse();
-  return kept.join("\n\nSession Date: ");
+  return kept.join("\n\n");
 }
 
 // Hindsight REST adapter: one memory bank per question, retain each session,
@@ -261,7 +316,7 @@ async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: Ctx
   const prompt = lmeAnswerPrompt(ctx.context, item.question_date, item.question);
   const ans = await ollamaChat(prompt, {
     model: args.answer!,
-    numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+    numCtx: Math.max(2048, Math.min(40960, ctx.tokens + 1024)),
     maxTokens: 512,
   });
   const jp = lmeJudgePrompt(item.question_type, item.question, String(item.answer), ans.text, isAbs);
@@ -345,7 +400,7 @@ function fullLocomoCtx(conv: LocomoConv): CtxResult {
   const text = locomoSessions(conv.conversation)
     .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
     .join("\n\n");
-  const trimmed = trimToBudget(text, 24000);
+  const trimmed = trimToBudget(text, fullContextTokenCap());
   return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
 }
 
@@ -361,7 +416,7 @@ function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxRes
     parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"));
   }
   const text = parts.join("\n\n");
-  const trimmed = trimToBudget(text, 24000);
+  const trimmed = trimToBudget(text, fullContextTokenCap());
   return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0, nItems: found };
 }
 
@@ -370,7 +425,7 @@ async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][
   const prompt = locomoAnswerPrompt(ctx.context, qa.question);
   const ans = await ollamaChat(prompt, {
     model: args.answer!,
-    numCtx: Math.max(8192, Math.min(40960, ctx.tokens + 4096)),
+    numCtx: Math.max(2048, Math.min(40960, ctx.tokens + 1024)),
     maxTokens: 256,
   });
   const ref = String(qa.answer ?? qa.adversarial_answer ?? ""); // answers can be numbers (e.g. 2022)

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { selectLmeDev100, selectLocomoDev50 } from "../bench/lib/devsubsets.js";
+import { selectLmeDev100, selectLmeDev60, selectLocomoDev50 } from "../bench/lib/devsubsets.js";
 import type { LmeItem, LocomoConv } from "../bench/lib/datasets.js";
 
 function syntheticLme(): LmeItem[] {
@@ -53,6 +53,14 @@ describe("fixed dev subsets", () => {
     expect(count("single-session-assistant")).toBe(11);
     expect(count("single-session-preference")).toBe(6);
     expect(a.filter((q) => q.question_id.endsWith("_abs")).length).toBe(6);
+  });
+
+  it("selects exactly 60 non-holdout LongMemEval questions deterministically", () => {
+    const data = syntheticLme();
+    const a = selectLmeDev60(data);
+    const b = selectLmeDev60(data);
+    expect(a.map((q) => q.question_id)).toEqual(b.map((q) => q.question_id));
+    expect(new Set(a.map((q) => q.question_id)).size).toBe(60);
   });
 
   it("selects exactly 50 stratified LoCoMo questions deterministically", () => {

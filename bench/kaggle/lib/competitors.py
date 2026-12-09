@@ -399,26 +399,29 @@ class BasicMemoryAdapter:
 
 
 class HindsightAdapter:
-    """Current embedded Hindsight server (`hindsight-all`), using pg0 rather
-    than the obsolete external-Postgres `hindsight-api` entrypoint. Extraction,
-    consolidation, answering, and judging all use the benchmark's local
-    OpenAI-compatible model endpoint; no hosted API key is needed."""
+    """Client for the central `hindsight-api` server started by the notebook.
+
+    The server owns fact extraction, consolidation, temporal indexing, and
+    pgvector storage. Keeping one server across questions avoids the v6/v7
+    failure mode where every question paid for a fresh embedded server (and
+    where the external API was often absent entirely). Memory banks remain
+    per-question, so benchmark isolation is unchanged.
+    """
 
     def __init__(self):
         try:
-            from hindsight import start_server
-            from hindsight_client import HindsightClient
+            from hindsight_client import Hindsight
         except ImportError as e:
-            raise RuntimeError("hindsight-all/hindsight-client not installed") from e
-        self._server = start_server(
-            db_url=os.environ.get("HINDSIGHT_DB_URL", "pg0"),
-            llm_provider="openai",
-            llm_api_key=os.environ.get("BENCH_LLM_API_KEY", "local"),
-            llm_model=LLM_MODEL,
-            llm_base_url=LLM_BASE_URL,
-            timeout=float(os.environ.get("HINDSIGHT_START_TIMEOUT", "180")),
+            raise RuntimeError("hindsight-client not installed") from e
+        base_url = os.environ.get("HINDSIGHT_URL", "http://localhost:8888")
+        self._client = Hindsight(
+            base_url=base_url,
+            timeout=float(os.environ.get("HINDSIGHT_CLIENT_TIMEOUT", "600")),
         )
-        self._client = HindsightClient(base_url=self._server.url)
+        try:
+            self._client.get_version()
+        except Exception as e:
+            raise RuntimeError(f"hindsight-api is not ready at {base_url}: {e}") from e
         self._bank = "default"
 
     def reset(self, qid):
@@ -462,7 +465,7 @@ class HindsightAdapter:
 
     def close(self):
         try:
-            self._server.stop()
+            self._client.close()
         except Exception:
             pass
 

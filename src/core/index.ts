@@ -15,6 +15,43 @@ export interface IndexStats {
   ms: number;
 }
 
+function assetKind(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  if (["png","jpg","jpeg","gif","webp","svg","excalidraw"].includes(ext)) return "image";
+  if (["pdf"].includes(ext)) return "pdf";
+  if (["mp3","wav","m4a","ogg"].includes(ext)) return "audio";
+  if (["mp4","mov","webm"].includes(ext)) return "video";
+  if (["canvas"].includes(ext)) return "canvas";
+  if (["base"].includes(ext)) return "base";
+  return "attachment";
+}
+
+function mimeFor(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", pdf: "application/pdf", canvas: "application/json", base: "text/plain" }[ext] ?? "application/octet-stream";
+}
+
+export function canvasToMarkdown(raw: string): string {
+  try {
+    const c = JSON.parse(raw) as { nodes?: { type?: string; text?: string; file?: string; label?: string }[]; edges?: unknown[] };
+    const lines = ["# Canvas", ""];
+    for (const n of c.nodes ?? []) {
+      if (n.text) lines.push(n.text, "");
+      if (n.file) lines.push(`[[${String(n.file).replace(/\.md$/i, "")}]]`, "");
+      if (n.label) lines.push(`**${n.label}**`, "");
+    }
+    if (c.edges?.length) lines.push(`_connections: ${c.edges.length}_`);
+    return lines.join("\n");
+  } catch {
+    return raw;
+  }
+}
+
+export function memoryBankFromPath(path: string): string {
+  const m = path.match(/^memory\/([^/]+)\//i);
+  return m ? decodeURIComponent(m[1]) : "";
+}
+
 export class VaultIndexer {
   db: EngramDB;
   cfg: VaultConfig;
@@ -73,7 +110,7 @@ export class VaultIndexer {
       ),
       insEnt: db.prepare("INSERT OR IGNORE INTO entities(name,canonical) VALUES(?,?)"),
       insCE: db.prepare("INSERT OR IGNORE INTO chunk_entities(chunk_id,entity) VALUES(?,?)"),
-      insFact: db.prepare("INSERT INTO facts(chunk_id,text,date,subject,predicate,object,valid_from,valid_to,mention_date,event_start,event_end,temporal_kind,confidence,importance,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+      insFact: db.prepare("INSERT INTO facts(chunk_id,text,date,subject,predicate,object,valid_from,valid_to,mention_date,event_start,event_end,temporal_kind,bank,agent,source_type,source_ref,written_at,confidence,importance,source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
       insRelation: db.prepare("INSERT OR IGNORE INTO relations(subject,predicate,object,fact_id,chunk_id,valid_from,valid_to,status,confidence) VALUES(?,?,?,?,?,?,?,?,?)"),
       insEntityEdge: db.prepare("INSERT OR IGNORE INTO entity_edges(entity_a,entity_b,chunk_id,weight,edge_type) VALUES(?,?,?,?,?)"),
       insLink: db.prepare(
@@ -106,11 +143,11 @@ export class VaultIndexer {
       if (e.name.startsWith(".") || this.cfg.ignoreDirs.includes(e.name)) continue;
       const full = join(dir, e.name);
       if (e.isDirectory()) yield* this.walk(full);
-      else if (e.isFile() && /\.md$/i.test(e.name)) yield full;
+      else if (e.isFile()) yield full;
     }
   }
 
-  hash(content: string): string {
+  hash(content: string | Buffer): string {
     return createHash("sha1").update(content).digest("hex");
   }
 
@@ -127,8 +164,18 @@ export class VaultIndexer {
     } catch {
       return false;
     }
-    const raw = content ?? readFileSync(absPath, "utf8");
-    const hash = this.hash(raw);
+    const ext = rel.split(".").pop()?.toLowerCase() ?? "";
+    const isMarkdown = ext === "md";
+    const isCanvas = ext === "canvas";
+    const isBase = ext === "base";
+    const hash = this.hash(content ?? readFileSync(absPath));
+    if (!isMarkdown && !isCanvas && !isBase) {
+      this.db.db.prepare("INSERT OR REPLACE INTO assets(path,mtime,size,hash,kind,mime) VALUES(?,?,?,?,?,?)")
+        .run(rel, stat.mtimeMs, stat.size, hash, assetKind(rel), mimeFor(rel));
+      return true;
+    }
+    let raw = content ?? readFileSync(absPath, "utf8");
+    if (isCanvas) raw = canvasToMarkdown(raw);
     const existing = this.db.getFile(rel);
     if (existing && existing.hash === hash && existing.mtime === stat.mtimeMs) return false;
 
@@ -178,7 +225,7 @@ export class VaultIndexer {
         }
         for (const f of note.facts) {
           if (ch.text.includes(f.text.slice(0, 60))) {
-            const finfo = s.insFact.run(cid, f.text, f.date, f.subject, f.predicate, f.object, f.validFrom ?? null, f.validTo ?? null, f.mentionDate ?? null, f.eventStart ?? null, f.eventEnd ?? null, f.temporalKind ?? "none", f.confidence, f.importance, f.source);
+            const finfo = s.insFact.run(cid, f.text, f.date, f.subject, f.predicate, f.object, f.validFrom ?? null, f.validTo ?? null, f.mentionDate ?? null, f.eventStart ?? null, f.eventEnd ?? null, f.temporalKind ?? "none", f.bank ?? memoryBankFromPath(rel), f.agent ?? "", f.sourceType ?? "", f.sourceRef ?? "", f.writtenAt ?? null, f.confidence, f.importance, f.source);
             if (f.predicate !== "mentioned" && f.predicate !== "event_mention") {
               s.insRelation.run(f.subject, f.predicate, f.object, Number(finfo.lastInsertRowid), cid, f.validFrom ?? null, f.validTo ?? null, "active", f.confidence);
             }
@@ -243,9 +290,10 @@ export class VaultIndexer {
     interface FactRow {
       id: number; subject: string; predicate: string; object: string; date: string;
       text: string; status: string; confidence: number; importance: number;
+      valid_from?: string; valid_to?: string; bank?: string; agent?: string;
     }
     const rows = this.db.db
-      .prepare("SELECT rowid id,subject,predicate,object,date,text,status,confidence,importance FROM facts WHERE subject != ''")
+      .prepare("SELECT rowid id,subject,predicate,object,date,text,status,confidence,importance,valid_from,valid_to,bank,agent FROM facts WHERE subject != ''")
       .all() as FactRow[];
     const statePred = /^(favorite:|attribute:|like|love|enjoy|prefer|hate|dislike|uses|work_|lives_in|is_a|graduated_with)/;
     const groups = new Map<string, FactRow[]>();
@@ -301,6 +349,34 @@ export class VaultIndexer {
         ins.run(latest.subject, latest.predicate, text, "active", confidence, JSON.stringify(evidence), latest.date, null, now);
         void key;
       }
+
+      // Durable audit/history. Facts are immutable evidence rows; status is the
+      // derived interpretation. INSERT OR IGNORE makes consolidation idempotent
+      // while preserving the first time a state was observed.
+      const hist = this.db.db.prepare(
+        `INSERT OR IGNORE INTO fact_history(fact_id,status,object,valid_from,valid_to,changed_at,reason,bank,agent)
+         VALUES(?,?,?,?,?,?,?,?,?)`
+      );
+      for (const r of rows.filter((r) => statePred.test(r.predicate))) {
+        hist.run(r.id, superseded.has(r.id) ? "superseded" : "active", r.object, r.valid_from ?? null, r.valid_to ?? null, now, "consolidation", r.bank ?? "", r.agent ?? "");
+      }
+
+      // Contradictions are not silently collapsed: simultaneous active values
+      // for the same subject/predicate are surfaced as open conflicts while the
+      // complete evidence history remains available.
+      const upsertConflict = this.db.db.prepare(
+        `INSERT INTO conflicts(subject,predicate,objects_json,status,first_seen,last_seen,details)
+         VALUES(?,?,?,'open',?,?,?)
+         ON CONFLICT(subject,predicate,objects_json) DO UPDATE SET last_seen=excluded.last_seen,status='open'`
+      );
+      for (const [key, list] of obsGroups) {
+        const activeObjects = [...new Set(list.filter((r) => !superseded.has(r.id)).map((r) => r.object))];
+        if (activeObjects.length > 1) {
+          const objectsJson = JSON.stringify([...activeObjects].sort());
+          const detail = `${activeObjects.length} active values for ${key}`;
+          upsertConflict.run(list[0].subject, list[0].predicate, objectsJson, list[list.length - 1]?.date ?? now.slice(0, 10), list[0]?.date ?? now.slice(0, 10), detail);
+        }
+      }
     });
     tx();
     const observations = (this.db.db.prepare("SELECT count(*) c FROM observations").get() as { c: number }).c;
@@ -342,6 +418,9 @@ export class VaultIndexer {
       // deleted files
       for (const f of this.db.allFiles()) {
         if (!seen.has(f.path)) this.removeFileInner(f.path);
+      }
+      for (const a of this.db.db.prepare("SELECT path FROM assets").all() as { path: string }[]) {
+        if (!seen.has(a.path)) this.db.db.prepare("DELETE FROM assets WHERE path=?").run(a.path);
       }
     });
     scanAll();
@@ -453,7 +532,7 @@ export class VaultIndexer {
       const ops = [...pending.entries()];
       pending.clear();
       for (const [p, op] of ops) {
-        if (!/\.md$/i.test(p)) continue;
+        // Markdown, canvas, base files and attachments all participate in the cache.
         const rel = relative(this.vaultRoot, p).split("\\").join("/");
         try {
           if (op === "unlink") this.removeFile(rel);

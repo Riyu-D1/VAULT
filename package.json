@@ -7,6 +7,10 @@
   "bin": {
     "engram": "dist/cli.js"
   },
+  "exports": {
+    ".": "./dist/sdk.js",
+    "./sdk": "./dist/sdk.js"
+  },
   "engines": {
     "node": ">=20"
   },

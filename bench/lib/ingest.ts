@@ -1,13 +1,18 @@
 // Convert benchmark conversational data into a plain-markdown vault.
 // One note per session — mirrors how a user's chat-memory vault would look.
 
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { initVault, VaultIndexer } from "../../src/core/index.js";
 import type { LmeItem } from "./datasets.js";
 import { lmeDate, type LocomoConv, locomoSessions } from "./datasets.js";
 
 const esc = (s: string) => s.replace(/\s+/g, " ").trim();
+
+function writeIfChanged(path: string, content: string): void {
+  if (!existsSync(path) || readFileSync(path, "utf8") !== content) writeFileSync(path, content);
+}
+
 
 /** LME raw ids leak the answer (`answer_…`). Use positional opaque ids inside
  * benchmark vaults and expose the mapping only to the evaluator. */
@@ -25,7 +30,7 @@ export function lmeGoldOpaqueIds(item: LmeItem): string[] {
 /** Write an LME haystack as session notes; returns vault dir. */
 export function vaultFromLme(root: string, item: LmeItem): string {
   const dir = join(root, item.question_id);
-  rmSync(dir, { recursive: true, force: true });
+  if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "sessions"), { recursive: true });
   item.haystack_sessions.forEach((session, i) => {
     const date = item.haystack_dates[i] ?? "";
@@ -35,7 +40,7 @@ export function vaultFromLme(root: string, item: LmeItem): string {
       .map((t) => `**${t.role}**: ${esc(t.content)}`)
       .join("\n\n");
     const md = `---\ndate: ${iso}\nsession_id: ${sid}\ntags: [chat-session]\n---\n\n# Session ${iso} (${sid})\n\n${body}\n`;
-    writeFileSync(join(dir, "sessions", `${iso}_${sid}.md`), md);
+    writeIfChanged(join(dir, "sessions", `${iso}_${sid}.md`), md);
   });
   return dir;
 }
@@ -43,12 +48,12 @@ export function vaultFromLme(root: string, item: LmeItem): string {
 /** Write a LoCoMo conversation as session notes; returns vault dir. */
 export function vaultFromLocomo(root: string, conv: LocomoConv): string {
   const dir = join(root, conv.sample_id.replace(/[^\w-]/g, "_"));
-  rmSync(dir, { recursive: true, force: true });
+  if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "sessions"), { recursive: true });
   for (const s of locomoSessions(conv.conversation)) {
     const body = s.turns.map((t) => `**${t.speaker}** (${t.dia_id}): ${esc(t.text)}`).join("\n\n");
     const md = `---\ndate: ${s.date}\nsession_id: ${s.id}\ntags: [chat-session]\n---\n\n# ${s.id} ${s.date}\n\n${body}\n`;
-    writeFileSync(join(dir, "sessions", `${s.date}_${s.id}.md`), md);
+    writeIfChanged(join(dir, "sessions", `${s.date}_${s.id}.md`), md);
   }
   return dir;
 }
@@ -57,6 +62,14 @@ export function vaultFromLocomo(root: string, conv: LocomoConv): string {
 export async function indexVault(dir: string, embed = true): Promise<VaultIndexer> {
   initVault(dir);
   const idx = new VaultIndexer(dir);
-  await idx.scan({ embed });
+  // Retrieval-only benchmark iterations reuse immutable haystacks. Scanning
+  // every note just to prove that costs far more than retrieval itself on CPU,
+  // so make the fast path explicit and opt-in rather than silently stale.
+  const cached = existsSync(join(dir, ".engram", "index.db"));
+  const stats = cached ? idx.db.stats() : null;
+  const complete = !!stats && (!embed || stats.embedded === stats.chunks);
+  if (!(process.env.BENCH_SKIP_SCAN === "1" && process.env.BENCH_REUSE_VAULTS === "1" && complete)) {
+    await idx.scan({ embed });
+  }
   return idx;
 }

@@ -8,14 +8,15 @@
 // requires every gold session in the top-k distinct retrieved sessions.
 
 import { parseArgs } from "node:util";
-import { mkdirSync, appendFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { search, type Hit } from "../src/core/retrieve.js";
 import { loadLongMemEval, loadLocomo, lmeDate, type LmeItem, type LocomoConv } from "./lib/datasets.js";
 import { vaultFromLme, vaultFromLocomo, indexVault, lmeGoldOpaqueIds } from "./lib/ingest.js";
-import { loadLmeDev100Ids, loadLocomoDev50Ids, locomoQaRefs } from "./lib/devsubsets.js";
+import { loadLmeDev100Ids, loadLmeDev60Ids, loadLocomoDev50Ids, locomoQaRefs } from "./lib/devsubsets.js";
+import { prebuildVerbatim, verbatimRetrieve } from "./lib/verbatim.js";
 
 const BENCH = dirname(fileURLToPath(import.meta.url));
 const WORK = process.env.BENCH_WORK_DIR || join(BENCH, "work");
@@ -27,14 +28,18 @@ const { values: args } = parseArgs({
     stride: { type: "string", default: "1" },
     offset: { type: "string", default: "0" },
     limit: { type: "string" },
+    qid: { type: "string" },
     subset: { type: "string" },
     dev: { type: "boolean", default: false },
+    lmeSplit: { type: "string", default: "" },
     k: { type: "string", default: "5" },
     budget: { type: "string", default: "12000" },
     snippet: { type: "string", default: "180" },
     embed: { type: "boolean", default: false },
     candidates: { type: "string", default: "80" },
     tag: { type: "string" },
+    system: { type: "string", default: "engram" },
+    resume: { type: "boolean", default: true },
   },
 });
 
@@ -45,7 +50,8 @@ const topK = +args.k!;
 const budgetTokens = +args.budget!;
 const snippetTokens = +args.snippet!;
 const candidates = +args.candidates!;
-const runName = args.tag ?? `retrieval_${args.dataset}${args.embed ? "_hybrid" : "_bm25"}`;
+const systemName = args.system ?? "engram";
+const runName = args.tag ?? `retrieval_${args.dataset}${systemName === "engram" ? "" : `_${systemName}`}${args.embed ? "_hybrid" : "_bm25"}`;
 
 interface Row {
   qid: string;
@@ -149,6 +155,37 @@ function summarize(rows: Row[]) {
   };
 }
 
+function verbatimHits(sessionIds: string[]): Hit[] {
+  return sessionIds.map((sid, i) => ({
+    chunkId: i + 1,
+    path: `verbatim/0000-00-00_${sid}.md`,
+    headingPath: "",
+    startLine: 0,
+    endLine: 0,
+    snippet: "",
+    score: 1 / (i + 1),
+    channels: ["verbatim"],
+    dates: [],
+    tokens: 0,
+  }));
+}
+
+async function retrieveLmeVerbatim(item: LmeItem): Promise<Row> {
+  const t0 = performance.now();
+  const r = await verbatimRetrieve(item, WORK, {
+    tokenBudget: budgetTokens,
+    qx: !/^(0|false|off)$/i.test(process.env.VERBATIM_QX || ""),
+  });
+  // Spawning the Python adapter is bench-harness overhead, not verbatim
+  // retrieval latency. Use the provider's own end-to-end retrieve timing
+  // (including QX/packing) so comparisons are not dominated by process startup.
+  const ms = typeof r.retrieve_ms === "number" ? r.retrieve_ms : performance.now() - t0;
+  const ids = (r.hit_doc_ids?.length ? r.hit_doc_ids : r.doc_ids) ?? [];
+  const hits = verbatimHits(ids);
+  const gold = item.question_id.endsWith("_abs") ? [] : lmeGoldOpaqueIds(item);
+  return scoreRow(item.question_id, item.question_type, gold, hits, ms);
+}
+
 async function retrieveLme(item: LmeItem): Promise<Row> {
   const dir = vaultFromLme(WORK, item);
   const idx = await indexVault(dir, args.embed);
@@ -170,7 +207,7 @@ async function retrieveLme(item: LmeItem): Promise<Row> {
     return scoreRow(item.question_id, item.question_type, gold, hits, ms);
   } finally {
     idx.stop();
-    rmSync(dir, { recursive: true, force: true });
+    if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -185,19 +222,44 @@ function locomoGoldSessions(conv: LocomoConv, evidence: string[]): string[] {
 async function runLme() {
   const data = loadLongMemEval("s");
   const devIds = args.dev ? loadLmeDev100Ids() : null;
-  const source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
-  const items = source.filter((_, i) => (i + offset) % stride === 0).slice(0, limit);
+  let source = devIds ? data.filter((it) => devIds.has(it.question_id)) : data;
+  if (!devIds && args.lmeSplit === "dev") {
+    const ids = loadLmeDev60Ids();
+    source = data.filter((it) => ids.has(it.question_id));
+  } else if (!devIds && args.lmeSplit === "holdout") {
+    source = data.filter((_, i) => i % 5 === 0);
+  }
+  const qids = args.qid ? new Set(args.qid.split(",")) : null;
+  const items = source
+    .filter((it) => !qids || qids.has(it.question_id))
+    .filter((_, i) => (i + offset) % stride === 0)
+    .slice(0, limit);
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
   const outFile = join(OUT, `${runName}.jsonl`);
-  writeFileSync(outFile, "");
   const rows: Row[] = [];
-  for (const [i, item] of items.entries()) {
-    const row = await retrieveLme(item);
+  if (args.resume && existsSync(outFile)) {
+    for (const line of readFileSync(outFile, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try { rows.push(JSON.parse(line) as Row); } catch { /* ignore partial tail */ }
+    }
+  } else {
+    writeFileSync(outFile, "");
+  }
+  const done = new Set(rows.map((r) => r.qid));
+  const pending = items.filter((it) => !done.has(it.question_id));
+  if (systemName === "verbatim") {
+    console.log(`prebuilding ${items.length} verbatim haystacks in ${WORK}/verbatim-stores`);
+    await prebuildVerbatim(items, WORK);
+  } else if (systemName !== "engram") {
+    throw new Error(`retrieval harness supports only engram and verbatim, got ${systemName}`);
+  }
+  for (const [i, item] of pending.entries()) {
+    const row = systemName === "verbatim" ? await retrieveLmeVerbatim(item) : await retrieveLme(item);
     rows.push(row);
     appendFileSync(outFile, JSON.stringify(row) + "\n");
     const vec = row.hits.some((h) => h.channels.includes("vec")) ? 1 : 0;
-    console.log(`${i + 1}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} vec=${vec} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
+    console.log(`${rows.length}/${items.length} ${row.qid} all=${row.recallAll ? 1 : 0} any=${row.recallAny ? 1 : 0} vec=${vec} gold=[${row.gold}] top=[${row.retrieved.join(",")}] ${row.ms.toFixed(1)}ms`);
   }
   const summary = summarize(rows);
   writeFileSync(outFile.replace(/\.jsonl$/, ".summary.json"), JSON.stringify(summary, null, 2));
@@ -243,7 +305,7 @@ async function runLocomo() {
       }
     } finally {
       idx.stop();
-      rmSync(dir, { recursive: true, force: true });
+      if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
     }
     console.log(`${conv.sample_id}: cumulative rows ${rows.length}`);
   }

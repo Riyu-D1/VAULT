@@ -7,6 +7,7 @@ export interface SearchHit {
   dates: string[];
   score: number;
   channels: string[];
+  why?: string;
   snippet: string;
 }
 
@@ -50,6 +51,11 @@ export interface MemoryFact {
   confidence: number;
   importance: number;
   source: string;
+  bank?: string;
+  agent?: string;
+  sourceType?: string;
+  sourceRef?: string;
+  writtenAt?: string;
 }
 
 export interface MemoryStats {
@@ -107,6 +113,7 @@ export const api = {
     req<{ date: string; path: string; text: string }[]>(`/api/timeline/${encodeURIComponent(entity)}`),
   reindex: () => req("/api/reindex", { method: "POST" }),
   memoryStats: () => req<MemoryStats>("/api/memory/stats"),
+  exportVault: () => req<{ path: string; bytes: number }>("/api/export", { method: "POST" }),
   memoryFacts: (entity?: string, status?: string) => {
     const qs = new URLSearchParams();
     if (entity) qs.set("entity", entity);

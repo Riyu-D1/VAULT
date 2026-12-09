@@ -25,3 +25,28 @@ describe("memory digest", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("query analysis", () => {
+  it("splits meaningful hyphenated compounds without losing the compound", () => {
+    const a = analyzeQuery("What gardening-related activity did I do two weeks ago?", new Date("2023-05-05T12:00:00Z"));
+    expect(a.terms).toContain("gardening-related");
+    expect(a.terms).toContain("gardening");
+    expect(a.terms).toContain("related");
+
+    expect(analyzeQuery("How many times did I bake something in the past two weeks?", new Date("2023-05-30T12:00:00Z")).terms).toEqual(["bake"]);
+
+    expect(analyzeQuery("How many properties did I view before making an offer?", new Date("2023-03-08T12:00:00Z")).cues.actionVerb).toBe("view");
+
+  });
+});
+
+describe("temporal intent analysis", () => {
+  it("treats future planning dates as event time rather than memory-mention time", () => {
+    const a = analyzeQuery("I'm planning my meal prep next week, any suggestions for new recipes?", new Date("2023-05-30T12:00:00Z"));
+    expect(a.temporal.explicit).toBe(false);
+    expect(a.temporal.futureEvent).toBe(true);
+    expect(a.terms).not.toContain("next");
+    expect(a.terms).not.toContain("week");
+    expect(a.type).toBe("general");
+  });
+});

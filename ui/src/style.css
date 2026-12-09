@@ -109,3 +109,11 @@ button, input { font-family: inherit; font-size: inherit; }
 .memory-fact:hover { background: var(--bg3); }
 .memory-fact.superseded { border-left-color: var(--danger); opacity: 0.72; }
 .memory-fact-main { font-size: 12px; margin-bottom: 2px; }
+
+.canvas-editor { position: relative; flex: 1; overflow: auto; min-height: 560px; background: radial-gradient(circle, var(--border) 1px, transparent 1px); background-size: 22px 22px; }
+.canvas-edges { position: absolute; inset: 0; width: 2400px; height: 1800px; pointer-events: none; }
+.canvas-edges line { stroke: var(--muted); stroke-width: 1.5; opacity: .75; }
+.canvas-node { position: absolute; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px; box-shadow: 0 4px 18px rgb(0 0 0 / .15); cursor: grab; }
+.canvas-node:active { cursor: grabbing; }
+.canvas-node textarea { width: 100%; min-height: 70px; resize: both; background: transparent; color: var(--text); border: 0; outline: 0; font: inherit; cursor: text; }
+.canvas-file { width: 100%; min-height: 60px; background: transparent; color: var(--accent, #7aa2f7); border: 0; font: inherit; cursor: pointer; }

@@ -3,12 +3,13 @@ import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
 import { overlapsRange } from "./timeparse.js";
 import { memoryDigest } from "./digest.js";
-import { rerankPairs, rerankerEnabled, sigmoid } from "./rerank.js";
+import { rerankPairs, rerankerEnabled } from "./rerank.js";
 import {
   analyzeQuery,
   parseTemporalConstraint,
   queryTerms,
   termCoverage,
+  termInText,
   type QueryAnalysis,
   type TemporalConstraint,
 } from "./query.js";
@@ -24,6 +25,7 @@ export interface RecallOptions {
   maxHits?: number; // hard output cap independent of token budget (default 12)
   since?: string; // explicit ISO date range override (beats query parsing)
   until?: string;
+  pathPrefix?: string; // restrict retrieval to a vault folder (memory banks, projects)
 }
 
 export interface Hit {
@@ -38,6 +40,7 @@ export interface Hit {
   dates: string[];
   tokens: number; // snippet tokens actually emitted
   confidence?: "strong" | "moderate" | "weak";
+  why?: string;
 }
 
 // Backwards-compatible wrapper for callers of the pre-query-analysis API.
@@ -212,10 +215,10 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
 }
 
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
-  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string }[] = [];
+  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
   try {
     rows = db.db
-      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind FROM facts ORDER BY date DESC LIMIT 6000")
+      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind, source FROM facts ORDER BY date DESC LIMIT 6000")
       .all() as typeof rows;
   } catch {
     return new Map();
@@ -227,7 +230,8 @@ function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): Chann
       const rare = termCoverage(analysis.rareTerms, r.text + " " + r.object);
       let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
       if (r.predicate === "mentioned") score -= 0.14;
-      if (r.predicate === "event_mention" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
+      if (analysis.cues.userCentric) score += r.source === "assistant" ? -0.18 : r.source === "user" ? 0.08 : 0;
+      if (r.predicate === "event_mention" && r.source !== "assistant" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
       if ((r.temporal_kind === "exact" || r.temporal_kind === "period") && analysis.type === "temporal") score += 0.08;
       if (analysis.cues.preference && /^(favorite:|like|love|enjoy|prefer)/.test(r.predicate)) score += 0.18;
       if (analysis.type === "update") score += r.status === "active" ? 0.16 : -0.16;
@@ -349,6 +353,7 @@ function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number
   const rare = termCoverage(analysis.rareTerms, chunk.text);
   let s = cov.coverage * 0.45 + rare.coverage * 0.35;
   const lower = chunk.text.toLowerCase();
+  s += 0.5 * typedEpisodicEvidence(chunk, analysis);
   for (const p of analysis.phrases) if (lower.includes(p.toLowerCase())) s += 0.18;
   for (const e of analysis.entities) if (lower.includes(e.toLowerCase())) s += 0.12;
   if (analysis.cues.preference && /\b(favorite|favourite|prefer|preferred|like|love|enjoy|hate|dislike|into|fan of)\b/i.test(chunk.text)) s += 0.1;
@@ -467,6 +472,188 @@ function rareCoverageSet(text: string, rareTerms: string[]): Set<string> {
   return new Set(rareTerms.filter((t) => lower.includes(t)));
 }
 
+const SPORT_INSTANCE_RE = /\b(?:triathlon|marathon|half-marathon|ultramarathon|5k|10k|race|soccer|football|volleyball|basketball|tennis|badminton|swim(?:ming)?|cycling|bike race|tournament|league|hockey|baseball|golf|rowing|skiing|snowboarding)\b/i;
+const ACTION_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|finally))?\s+(?:participat\w*|compet\w*|complet\w*|finish\w*|ran|run|played?|joined?|swam|swim\w*|cycled|biked|trained)\b/i;
+
+/** Concrete sports memories usually name the event/instance rather than the
+ * hypernym "sports". Require both first-person participation and a sport
+ * instance in user evidence. */
+function sportsParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!/\bsports?\b|\bathletic\b/i.test(analysis.raw)) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  let hits = 0;
+  for (const line of lines) if (ACTION_COMPLETION_RE.test(line) && SPORT_INSTANCE_RE.test(line)) hits++;
+  return Math.min(1, hits);
+}
+
+const COOKING_INSTANCE_RE = /\b(?:cake|cookies?|brownies?|bread|pastry|pastries|pie|tart|shortcake|pizza|pasta|lasagna|soup|stew|curry|salad|sandwich|dinner|lunch|breakfast|meal|dish|recipe|dessert)\b/i;
+const COOKING_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|finally))?\s+(?:cook\w*|bak\w*|made|prepared?|roast\w*|grill\w*|fried)\b/i;
+
+/** Cooking questions often use the hypernym ("cooking something") while the
+ * memory names the concrete food and a completion verb ("baked a cake"). */
+function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!/\b(?:cook\w*|bak\w*|food|meal|dish|recipe|dessert)\b/i.test(analysis.raw)) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const contextTerms = analysis.rareTerms.filter((t) => !/^(cook\w*|bak\w*|food|meal|dish|recipe|dessert|couple|few|several|days?|weeks?|months?)$/.test(t));
+  let hits = 0;
+  let contextualHits = 0;
+  for (const line of lines) {
+    if (COOKING_COMPLETION_RE.test(line) && COOKING_INSTANCE_RE.test(line)) {
+      hits++;
+      if (!contextTerms.length || contextTerms.some((t) => termInText(t, line.toLowerCase()))) contextualHits++;
+    }
+  }
+  // A cooking episode without the queried context (for example, for a friend)
+  // is weak topical evidence, not proof that this is the requested mention.
+  if (contextTerms.length && hits > 0 && contextualHits === 0) return 0.15;
+  return Math.min(1, contextualHits || hits);
+}
+
+function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && analysis.terms.includes("previous") && analysis.terms.some((t) => ["occupation", "job", "role", "profession", "career"].includes(t)))) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  const hit = lines.some((line) => /\b(?:previous|former|prior)\s+(?:role|job|position|occupation)|\bused\s+to\s+(?:work|be)\s+(?:as|a|an)\b|\bwas\s+(?:a|an)\s+[a-z][a-z -]{2,40}\s+(?:at|for)\b/i.test(line));
+  return hit ? 1 : 0;
+}
+
+function monetaryParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && (analysis.cues.numeric || analysis.type === "count") && analysis.terms.some((t) => ["money", "spend", "spent", "cost", "paid", "price"].includes(t)))) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  const hit = lines.some((line) => {
+    const payment = /\b(?:paid|spent)\b[^.\n]{0,45}\$\d|\$\d+[^.\n]{0,45}\b(?:paid|spent)\b/i.test(line);
+    const context = analysis.rareTerms.some((t) => t.length >= 4 && termInText(t, line.toLowerCase())) || /\battended\b/i.test(line);
+    return payment && context;
+  });
+  return hit ? 1 : 0;
+}
+
+function achievementStateEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && analysis.terms.some((t) => ["personal", "record", "achievement", "best"].includes(t)))) return 0;
+  return /\b(?:personal best|pb|record|beat(?:ing)? my best|lifetime best)\b/i.test(chunk.text) ? 1 : 0;
+}
+
+function acquisitionLifecycleEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && analysis.terms.some((t) => ["new", "invest", "bought", "purchased", "got", "acquired"].includes(t)))) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  const kitchenQuery = analysis.terms.some((t) => ["kitchen", "gadget", "appliance", "cookware"].includes(t));
+  const appliance = /\b(?:instant pot|air fryer|blender|slow cooker|pressure cooker|food processor|toaster oven|stand mixer|espresso machine|coffee maker|microwave|juicer)\b/i;
+  const hit = lines.some((line) => {
+    const acquired = /\b(?:my new|bought|purchased|got|invested in|invest in|acquired)\b/i.test(line);
+    if (!acquired) return false;
+    if (kitchenQuery) return appliance.test(line);
+    return analysis.rareTerms.some((t) => t.length >= 4 && termInText(t, line.toLowerCase()));
+  });
+  return hit ? 1 : 0;
+}
+
+function typedEpisodicEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis), monetaryParticipationEvidence(chunk, analysis), achievementStateEvidence(chunk, analysis), acquisitionLifecycleEvidence(chunk, analysis));
+}
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Match first-person performance of the queried action rather than any
+ * incidental occurrence of the verb ("offer" in a university offer vs offering
+ * on a property). Light morphology covers bake/baked/view/viewed without a
+ * stemmer dependency. */
+function firstPersonActionHit(line: string, verb: string): boolean {
+  const base = verb.toLowerCase().replace(/e$/, "");
+  const irregular: Record<string, string[]> = {
+    make: ["made"], buy: ["bought"], go: ["went"], take: ["took"], see: ["saw"], eat: ["ate"], drink: ["drank"], run: ["ran"], swim: ["swam"], write: ["wrote"], read: ["read"],
+  };
+  const forms = [base, ...(irregular[verb.toLowerCase()] ?? [])].filter((x) => x.length >= 3).map(escapeRe);
+  if (!forms.length) return false;
+  return new RegExp(`\\bi(?:\\s+have|'ve)?(?:\\s+(?:just|recently|also|finally))?\\s+(?:${forms.join("|")})\\w*`, "i").test(line);
+}
+
+/** User-turn evidence is much stronger than assistant advice for questions
+ * about what the user did, attended, bought, or prefers. Returns 0..1. */
+function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!analysis.cues.userCentric) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  let hits = 0;
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+    if (analysis.cues.actionVerb) {
+      if (firstPersonActionHit(line, analysis.cues.actionVerb)) hits++;
+      else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits += 0.2;
+    } else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
+  }
+  return Math.max(Math.min(1, hits / 2), typedEpisodicEvidence(chunk, analysis));
+}
+
+
+/** Choose at most one semantically corroborated evidence-chain expansion.
+ * Verbatim propagates context across related evidence units instead of treating
+ * each session as an island. The conservative adaptation here requires three
+ * independent signals: a strong non-vector anchor, high chunk similarity to
+ * the anchor, and an independent top-vector vote for the neighbor under the
+ * original query. */
+function applySemanticEvidenceChain(db: EngramDB, pages: PageCandidate[]): void {
+  if (!db.hasVecTable() || pages.length < 3) return;
+  let best: { target: PageCandidate; anchor: PageCandidate; score: number } | null = null;
+  const anchors = pages.slice(0, 8).filter((p) => p.channels.some((c) => c !== "vec"));
+  for (let ai = 0; ai < anchors.length; ai++) {
+    const anchor = anchors[ai];
+    for (const seed of anchor.chunks.slice(0, 2)) {
+      const emb = db.db
+        .prepare("SELECT embedding FROM chunks_vec WHERE chunk_id=?")
+        .get(BigInt(seed.id)) as { embedding: Buffer } | undefined;
+      if (!emb) continue;
+      const rows = db.db
+        .prepare("SELECT chunk_id, distance FROM chunks_vec WHERE embedding MATCH ? AND k = 8")
+        .all(emb.embedding) as { chunk_id: number; distance: number }[];
+      for (const r of rows) {
+        const row = db.db.prepare("SELECT path FROM chunks WHERE id=?").get(r.chunk_id) as { path: string } | undefined;
+        if (!row || row.path === anchor.path) continue;
+        const target = pages.find((p) => p.path === row.path);
+        if (!target) continue;
+        const vr = target.ranks.vec;
+        const sim = 1 - r.distance;
+        if (vr === undefined || vr > 20 || sim < 0.78) continue;
+        const pairScore = sim - vr * 0.002 - ai * 0.002;
+        if (!best || pairScore > best.score) best = { target, anchor, score: pairScore };
+      }
+    }
+  }
+  if (best && best.target.final < best.anchor.final) {
+    best.target.final = best.anchor.final * 0.995;
+  }
+}
+
+/** Promote at most one page with repeated independent dense support. Verbatim
+ * treats dense retrieval as a peer lane over contiguous evidence blocks rather
+ * than letting isolated embedding hits be erased by lexical/cross-encoder
+ * noise. A single dense head is too noisy to guarantee a final slot (vb4), so
+ * this adaptation requires a cluster: several chunks in the same page, a strong
+ * best hit, and a clearly larger dense mass than any competing page. */
+function applyDenseConsensus(pages: PageCandidate[], vecRanks: ChannelRanks, analysis: QueryAnalysis): void {
+  if (!vecRanks.size || pages.length < 3) return;
+  if (!(analysis.type === "general" || analysis.type === "preference" || analysis.type === "lookup")) return;
+  const scored: { page: PageCandidate; mass: number; bestRank: number }[] = [];
+  for (const page of pages) {
+    const ranks = page.chunks
+      .map((c) => vecRanks.get(c.id))
+      .filter((r): r is number => r !== undefined && r <= 40)
+      .sort((a, b) => a - b);
+    if (ranks.length < 3 || ranks[0] > 10) continue;
+    const mass = ranks.reduce((sum, r) => sum + 1 / (r + 3), 0);
+    if (mass >= 0.45) scored.push({ page, mass, bestRank: ranks[0] });
+  }
+  scored.sort((a, b) => b.mass - a.mass || a.bestRank - b.bestRank);
+  const top = scored[0];
+  if (!top) return;
+  const second = scored[1];
+  if (second && top.mass < second.mass * 1.25) return;
+  top.page.final *= 1 + 0.5 * Math.min(1, top.mass / 0.75);
+}
+
 async function packHits(
   db: EngramDB,
   query: string,
@@ -492,9 +679,40 @@ async function packHits(
 ${p.rep.text}`));
     if (scores && scores.length === top.length) {
       const maxFinal = Math.max(...top.map((p) => p.final), 1e-9);
+      // MS MARCO-style cross-encoder logits are query-dependent and frequently
+      // all negative on memory questions. A raw sigmoid then compresses every
+      // candidate to nearly zero, making the semantic signal almost irrelevant.
+      // Normalize within this query's candidate set instead; the pre-ranker
+      // remains a guard against amplification when the CE sees little real
+      // separation.
+      const minScore = Math.min(...scores);
+      const maxScore = Math.max(...scores);
+      const spread = maxScore - minScore;
       for (let i = 0; i < top.length; i++) {
-        top[i].final = 0.74 * sigmoid(scores[i]) + 0.26 * (top[i].final / maxFinal);
+        const ce = spread > 1e-6 ? (scores[i] - minScore) / spread : 0.5;
+        const constrained = analysis.type === "count" || analysis.type === "temporal" || analysis.type === "update";
+        const defaultWeight = constrained ? 0.15 : 0.55;
+        const ceWeight = Math.max(0, Math.min(1, Number(process.env.ENGRAM_CE_WEIGHT || defaultWeight)));
+        top[i].final = ceWeight * ce + (1 - ceWeight) * (top[i].final / maxFinal);
       }
+      // Cross-encoders judge topical relevance, but not speaker attribution.
+      // For user-action aggregation/temporal questions, preserve that missing
+      // dimension with a bounded deterministic user-turn evidence boost.
+      const userAction = analysis.type === "count" || analysis.type === "temporal" || analysis.type === "update";
+      if (userAction) {
+        for (const p of pages) p.final *= 1 + 0.28 * userTurnEvidence(p.rep, analysis);
+      } else if (analysis.cues.userCentric) {
+        for (const p of pages) {
+          // General user-centric questions do not get the broad count/temporal
+          // speaker boost (too noisy). A concrete typed episodic frame is much
+          // higher precision, but it can occur in a different candidate chunk
+          // from the representative, so score it across the page candidates.
+          const evidenceRep = p.chunks.length > 1 ? { ...p.rep, text: p.chunks.map((c) => c.text).join("\n") } : p.rep;
+          p.final *= 1 + 0.48 * typedEpisodicEvidence(evidenceRep, analysis);
+        }
+      }
+      applySemanticEvidenceChain(db, pages);
+      applyDenseConsensus(pages, channels.vec, analysis);
       pages.sort((a, b) => b.final - a.final);
     }
   }
@@ -529,6 +747,7 @@ ${p.rep.text}`));
       dates: dateList(chunk),
       tokens: t,
       confidence: p.heuristic > 0.48 ? "strong" : p.heuristic > 0.24 ? "moderate" : "weak",
+      why: `matched via ${p.channels.join("+")}; terms: ${analysis.rareTerms.filter((term) => snippet.toLowerCase().includes(term)).slice(0, 6).join(", ") || "semantic/contextual"}${chunk.dates ? `; date ${dateList(chunk)[0]}` : ""}`,
     });
     return true;
   };
@@ -610,6 +829,15 @@ export async function fusedQuery(
     title: titleCandidates(db, analysis, Math.floor(k / 2)),
     facts: factCandidates(db, analysis, k),
   };
+  if (opts.pathPrefix) {
+    const ids = new Set<number>();
+    for (const ranks of Object.values(channels)) for (const id of ranks.keys()) ids.add(id);
+    if (ids.size) {
+      const rows = db.db.prepare(`SELECT id,path FROM chunks WHERE id IN (${[...ids].map(() => "?").join(",")})`).all(...ids) as { id: number; path: string }[];
+      const allowed = new Set(rows.filter((r) => r.path.startsWith(opts.pathPrefix!)).map((r) => r.id));
+      for (const ranks of Object.values(channels)) for (const id of [...ranks.keys()]) if (!allowed.has(id)) ranks.delete(id);
+    }
+  }
   return { hits: await packHits(db, query, channels, analysis, opts), temporal: analysis.temporal };
 }
 
@@ -628,7 +856,7 @@ export async function recall(
     : Math.min(300, Math.floor(totalBudget * 0.12));
   const digest = process.env.ENGRAM_MEMORY_DIGEST === "0"
     ? { text: "", tokens: 0, n: 0 }
-    : memoryDigest(db, question, analysis, digestBudget);
+    : memoryDigest(db, question, analysis, digestBudget, opts.pathPrefix);
   const evidenceBudget = Math.max(128, totalBudget - digest.tokens);
   const { hits } = await fusedQuery(db, question, { ...opts, budgetTokens: evidenceBudget });
   const lines: string[] = [];
