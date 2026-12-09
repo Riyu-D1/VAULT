@@ -529,8 +529,13 @@ function monetaryParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis)
   return hit ? 1 : 0;
 }
 
+function achievementStateEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && analysis.terms.some((t) => ["personal", "record", "achievement", "best"].includes(t)))) return 0;
+  return /\b(?:personal best|pb|record|beat(?:ing)? my best|lifetime best)\b/i.test(chunk.text) ? 1 : 0;
+}
+
 function typedEpisodicEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
-  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis), monetaryParticipationEvidence(chunk, analysis));
+  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis), monetaryParticipationEvidence(chunk, analysis), achievementStateEvidence(chunk, analysis));
 }
 
 function escapeRe(s: string): string {
