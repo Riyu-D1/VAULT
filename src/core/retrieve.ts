@@ -509,8 +509,16 @@ function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): nu
   return Math.min(1, contextualHits || hits);
 }
 
+function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && analysis.terms.includes("previous") && analysis.terms.some((t) => ["occupation", "job", "role", "profession", "career"].includes(t)))) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  const hit = lines.some((line) => /\b(?:previous|former|prior)\s+(?:role|job|position|occupation)|\bused\s+to\s+(?:work|be)\s+(?:as|a|an)\b|\bwas\s+(?:a|an)\s+[a-z][a-z -]{2,40}\s+(?:at|for)\b/i.test(line));
+  return hit ? 1 : 0;
+}
+
 function typedEpisodicEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
-  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis));
+  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis));
 }
 
 function escapeRe(s: string): string {
