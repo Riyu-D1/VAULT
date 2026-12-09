@@ -534,8 +534,23 @@ function achievementStateEvidence(chunk: ChunkRow, analysis: QueryAnalysis): num
   return /\b(?:personal best|pb|record|beat(?:ing)? my best|lifetime best)\b/i.test(chunk.text) ? 1 : 0;
 }
 
+function acquisitionLifecycleEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
+  if (!(analysis.cues.userCentric && analysis.terms.some((t) => ["new", "invest", "bought", "purchased", "got", "acquired"].includes(t)))) return 0;
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  if (!lines.length) return 0;
+  const kitchenQuery = analysis.terms.some((t) => ["kitchen", "gadget", "appliance", "cookware"].includes(t));
+  const appliance = /\b(?:instant pot|air fryer|blender|slow cooker|pressure cooker|food processor|toaster oven|stand mixer|espresso machine|coffee maker|microwave|juicer)\b/i;
+  const hit = lines.some((line) => {
+    const acquired = /\b(?:my new|bought|purchased|got|invested in|invest in|acquired)\b/i.test(line);
+    if (!acquired) return false;
+    if (kitchenQuery) return appliance.test(line);
+    return analysis.rareTerms.some((t) => t.length >= 4 && termInText(t, line.toLowerCase()));
+  });
+  return hit ? 1 : 0;
+}
+
 function typedEpisodicEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
-  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis), monetaryParticipationEvidence(chunk, analysis), achievementStateEvidence(chunk, analysis));
+  return Math.max(sportsParticipationEvidence(chunk, analysis), cookingCompletionEvidence(chunk, analysis), occupationalHistoryEvidence(chunk, analysis), monetaryParticipationEvidence(chunk, analysis), achievementStateEvidence(chunk, analysis), acquisitionLifecycleEvidence(chunk, analysis));
 }
 
 function escapeRe(s: string): string {
