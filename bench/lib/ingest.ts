@@ -62,6 +62,14 @@ export function vaultFromLocomo(root: string, conv: LocomoConv): string {
 export async function indexVault(dir: string, embed = true): Promise<VaultIndexer> {
   initVault(dir);
   const idx = new VaultIndexer(dir);
-  await idx.scan({ embed });
+  // Retrieval-only benchmark iterations reuse immutable haystacks. Scanning
+  // every note just to prove that costs far more than retrieval itself on CPU,
+  // so make the fast path explicit and opt-in rather than silently stale.
+  const cached = existsSync(join(dir, ".engram", "index.db"));
+  const stats = cached ? idx.db.stats() : null;
+  const complete = !!stats && (!embed || stats.embedded === stats.chunks);
+  if (!(process.env.BENCH_SKIP_SCAN === "1" && process.env.BENCH_REUSE_VAULTS === "1" && complete)) {
+    await idx.scan({ embed });
+  }
   return idx;
 }
