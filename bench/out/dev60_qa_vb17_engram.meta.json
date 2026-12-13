@@ -1,0 +1,21 @@
+{
+  "run": "dev60_qa_vb17_engram",
+  "dataset": "lme_s",
+  "system": "engram",
+  "budget_tokens": 1500,
+  "answer_model": "qwen2.5:1.5b",
+  "judge_model": "qwen2.5:1.5b",
+  "seed": 0,
+  "temperature": 0,
+  "stride": 1,
+  "offset": 0,
+  "subset": null,
+  "concurrency": 1,
+  "commit": "2c46412721995aa73801b0feef6f7aca2bb85631",
+  "node": "v24.4.1",
+  "gpu": "",
+  "llm_backend": "openai:http://localhost:11435/v1",
+  "started_at": "2026-12-09T12:59:58.003Z",
+  "finished_at": "2026-12-09T13:00:37.568Z",
+  "elapsed_s": 40
+}

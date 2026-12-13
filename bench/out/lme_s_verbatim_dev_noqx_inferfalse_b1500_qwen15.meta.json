@@ -1,0 +1,21 @@
+{
+  "run": "lme_s_verbatim_dev_noqx_inferfalse_b1500_qwen15",
+  "dataset": "lme_s",
+  "system": "verbatim",
+  "budget_tokens": 1500,
+  "answer_model": "qwen2.5:1.5b",
+  "judge_model": "qwen2.5:1.5b",
+  "seed": 0,
+  "temperature": 0,
+  "stride": 1,
+  "offset": 0,
+  "subset": null,
+  "concurrency": 2,
+  "commit": "28351c1cae82c2f388e3572abd3512c0b8bc7d21",
+  "node": "v24.4.1",
+  "gpu": "",
+  "llm_backend": "openai:http://localhost:11435/v1",
+  "started_at": "2026-12-09T12:15:53.374Z",
+  "finished_at": "2026-12-09T12:47:10.884Z",
+  "elapsed_s": 1878
+}

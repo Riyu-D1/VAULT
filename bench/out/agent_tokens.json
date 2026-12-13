@@ -1,0 +1,23 @@
+{
+  "benchmark": "agent_tokens",
+  "questions": 50,
+  "llm": "deterministic-extractive",
+  "budget_tokens": 1500,
+  "commit": "",
+  "gpu": "",
+  "at": "2026-12-01T17:30:15.353Z",
+  "strategies": {
+    "engram": {
+      "accuracy": 0.98,
+      "tokens_per_q": 1203,
+      "calls_per_q": 1.04,
+      "ms_per_q": 3
+    },
+    "files": {
+      "accuracy": 0.54,
+      "tokens_per_q": 1189,
+      "calls_per_q": 4.36,
+      "ms_per_q": 1
+    }
+  }
+}

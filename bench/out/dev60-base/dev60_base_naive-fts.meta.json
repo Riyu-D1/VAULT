@@ -1,0 +1,19 @@
+{
+  "run": "dev60_base_naive-fts",
+  "dataset": "lme_s",
+  "system": "naive-fts",
+  "budget_tokens": 1500,
+  "answer_model": "qwen2.5:1.5b",
+  "judge_model": "qwen2.5:1.5b",
+  "seed": 0,
+  "temperature": 0,
+  "stride": 1,
+  "offset": 0,
+  "subset": null,
+  "concurrency": 4,
+  "commit": "f7ee718327f406f2a7c9656bc54210650d7f65c2",
+  "node": "v24.4.1",
+  "gpu": "",
+  "llm_backend": "openai:http://localhost:11435/v1",
+  "started_at": "2026-12-08T14:45:50.203Z"
+}

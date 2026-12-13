@@ -1,0 +1,71 @@
+{
+  "k": 5,
+  "total_rows": 60,
+  "scored_rows": 55,
+  "excluded_abstention": 5,
+  "overall": {
+    "n": 55,
+    "recall_all": 0.9818181818181818,
+    "recall_any": 1,
+    "recall_frac": 0.990909090909091,
+    "ndcg": 0.9076094888468013,
+    "vec_rows": 0,
+    "ms_p50": 1661.7798010000042
+  },
+  "by_type": {
+    "knowledge-update": {
+      "n": 5,
+      "recall_all": 1,
+      "recall_any": 1,
+      "recall_frac": 1,
+      "ndcg": 1,
+      "vec_rows": 0,
+      "ms_p50": 1671.6963740000065
+    },
+    "multi-session": {
+      "n": 12,
+      "recall_all": 1,
+      "recall_any": 1,
+      "recall_frac": 1,
+      "ndcg": 0.9744522003014392,
+      "vec_rows": 0,
+      "ms_p50": 1631.7747739999977
+    },
+    "single-session-assistant": {
+      "n": 10,
+      "recall_all": 1,
+      "recall_any": 1,
+      "recall_frac": 1,
+      "ndcg": 1,
+      "vec_rows": 0,
+      "ms_p50": 1684.3150730000052
+    },
+    "single-session-preference": {
+      "n": 7,
+      "recall_all": 1,
+      "recall_any": 1,
+      "recall_frac": 1,
+      "ndcg": 0.6193302751591334,
+      "vec_rows": 0,
+      "ms_p50": 1661.7798010000042
+    },
+    "single-session-user": {
+      "n": 6,
+      "recall_all": 1,
+      "recall_any": 1,
+      "recall_frac": 1,
+      "ndcg": 0.8769765845238192,
+      "vec_rows": 0,
+      "ms_p50": 1657.5131439999996
+    },
+    "temporal-reasoning": {
+      "n": 15,
+      "recall_all": 0.9333333333333333,
+      "recall_any": 1,
+      "recall_frac": 0.9666666666666667,
+      "ndcg": 0.9085282699799966,
+      "vec_rows": 0,
+      "ms_p50": 1660.6180649999878
+    }
+  }
+}
