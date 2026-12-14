@@ -204,16 +204,27 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
             rec = error_rec(it, e, ingest_ms)
         return rec
 
+    def close_adapter(ad):
+        # Only factory-created adapters are owned per-question; the shared
+        # fallback instance must stay open for the remaining questions.
+        close = getattr(ad, "close", None)
+        if ad is not None and ad is not adapter and close:
+            close()
+
     def process(it):
         t0 = time.time()
+        ad = None
         try:
-            ad = adapter_factory() if adapter_factory is not None else adapter
-            ad.reset(it["qid"])
-            ad.ingest(it)
-            ingest_ms = int((time.time() - t0) * 1000)
-        except Exception as e:
-            return error_rec(it, e, int((time.time() - t0) * 1000))
-        return answer_with_adapter(ad, it, ingest_ms)
+            try:
+                ad = adapter_factory() if adapter_factory is not None else adapter
+                ad.reset(it["qid"])
+                ad.ingest(it)
+                ingest_ms = int((time.time() - t0) * 1000)
+            except Exception as e:
+                return error_rec(it, e, int((time.time() - t0) * 1000))
+            return answer_with_adapter(ad, it, ingest_ms)
+        finally:
+            close_adapter(ad)
 
     def write_rec(f, rec):
         with write_lock:
@@ -229,22 +240,26 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
 
     def process_group(f, key, group_items):
         t0 = time.time()
+        ad = None
         try:
-            ad = adapter_factory() if adapter_factory is not None else adapter
-            ad.reset(key)
-            ad.ingest(group_items[0])
-            ingest_ms = int((time.time() - t0) * 1000)
-        except Exception as e:
-            write_rec(f, error_rec(group_items[0], e, int((time.time() - t0) * 1000)))
-            return
-        first = True
-        for it in group_items:
-            if deadline_hit():
-                print("benchmark deadline reached; remaining competitor questions left for resume")
-                break
-            rec = answer_with_adapter(ad, it, ingest_ms if first else 0)
-            first = False
-            write_rec(f, rec)
+            try:
+                ad = adapter_factory() if adapter_factory is not None else adapter
+                ad.reset(key)
+                ad.ingest(group_items[0])
+                ingest_ms = int((time.time() - t0) * 1000)
+            except Exception as e:
+                write_rec(f, error_rec(group_items[0], e, int((time.time() - t0) * 1000)))
+                return
+            first = True
+            for it in group_items:
+                if deadline_hit():
+                    print("benchmark deadline reached; remaining competitor questions left for resume")
+                    break
+                rec = answer_with_adapter(ad, it, ingest_ms if first else 0)
+                first = False
+                write_rec(f, rec)
+        finally:
+            close_adapter(ad)
 
     todo = [it for it in items if it["qid"] not in done]
     with open(out_file, "a") as f:
@@ -398,6 +413,47 @@ class BasicMemoryAdapter:
         return "\n".join(ctx), len(ctx)
 
 
+class _ClientLoopThread:
+    """One asyncio event loop running in a daemon thread, shared by all adapters.
+
+    hindsight-client's sync wrappers run coroutines with
+    ``loop.run_until_complete`` on the calling thread's loop, which raises
+    ``RuntimeError: This event loop is already running`` inside Jupyter/Kaggle
+    kernels (their main thread never stops looping). Routing every client
+    coroutine onto this dedicated loop via ``run_coroutine_threadsafe`` keeps
+    the adapter synchronous for the benchmark without nesting event loops.
+    The client's aiohttp session is created lazily on first request, so it is
+    always bound to this loop as long as all I/O goes through it.
+    """
+
+    def __init__(self):
+        import asyncio
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._run, name="hindsight-client-loop", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        import asyncio
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_forever()
+
+    def submit(self, coro, timeout: float):
+        import asyncio
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout)
+
+
+_LOOP_LOCK = threading.Lock()
+_CLIENT_LOOP: _ClientLoopThread | None = None
+
+
+def _client_loop() -> _ClientLoopThread:
+    global _CLIENT_LOOP
+    with _LOOP_LOCK:
+        if _CLIENT_LOOP is None or not _CLIENT_LOOP._thread.is_alive():
+            _CLIENT_LOOP = _ClientLoopThread()
+        return _CLIENT_LOOP
+
+
 class HindsightAdapter:
     """Client for the central `hindsight-api` server started by the notebook.
 
@@ -414,15 +470,17 @@ class HindsightAdapter:
         except ImportError as e:
             raise RuntimeError("hindsight-client not installed") from e
         base_url = os.environ.get("HINDSIGHT_URL", "http://localhost:8888")
-        self._client = Hindsight(
-            base_url=base_url,
-            timeout=float(os.environ.get("HINDSIGHT_CLIENT_TIMEOUT", "600")),
-        )
+        self._timeout = float(os.environ.get("HINDSIGHT_CLIENT_TIMEOUT", "600"))
+        self._client = Hindsight(base_url=base_url, timeout=self._timeout)
+        self._loop = _client_loop()
         try:
-            self._client.get_version()
+            self._call(self._client.aget_version())
         except Exception as e:
             raise RuntimeError(f"hindsight-api is not ready at {base_url}: {e}") from e
         self._bank = "default"
+
+    def _call(self, coro):
+        return self._loop.submit(coro, self._timeout + 30)
 
     def reset(self, qid):
         self._bank = "b_" + re.sub(r"[^A-Za-z0-9_]", "_", qid)[:48]
@@ -442,10 +500,10 @@ class HindsightAdapter:
                 "document_id": f"{self._bank}_s{si}",
             })
         if items:
-            self._client.retain_batch(bank_id=self._bank, items=items, retain_async=False)
+            self._call(self._client.aretain_batch(bank_id=self._bank, items=items, retain_async=False))
 
     def context(self, question, budget):
-        response = self._client.recall(
+        response = self._call(self._client.arecall(
             bank_id=self._bank,
             query=question,
             max_tokens=max(256, int(budget)),
@@ -453,7 +511,7 @@ class HindsightAdapter:
             include_entities=True,
             include_chunks=True,
             max_chunk_tokens=max(512, int(budget * 0.45)),
-        )
+        ))
         ctx, n = [], 0
         for result in getattr(response, "results", []) or []:
             t = getattr(result, "text", "") or str(result)
@@ -465,7 +523,7 @@ class HindsightAdapter:
 
     def close(self):
         try:
-            self._client.close()
+            self._call(self._client.aclose())
         except Exception:
             pass
 
