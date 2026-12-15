@@ -17,6 +17,7 @@ import re
 import time
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from datetime import datetime
 from pathlib import Path
 import threading
 
@@ -161,6 +162,8 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                    adapter_factory=None, workers: int = 1) -> None:
     done = done_qids(out_file) if resume else set()
     write_lock = threading.Lock()
+    failure_lock = threading.Lock()
+    failure_state = {"fingerprint": None, "count": 0, "aborted": False}
 
     def deadline_hit() -> bool:
         deadline = float(os.environ.get("BENCH_DEADLINE_EPOCH", "0") or 0)
@@ -172,6 +175,7 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
     def error_rec(it, e, ingest_ms=0):
         rec = base_rec(it)
         rec["error"] = f"{type(e).__name__}: {e}"[:300]
+        rec["errorFingerprint"] = getattr(e, "error_fingerprint", f"{type(e).__name__}: {e}")
         rec.update(correct=False, f1=0, hypothesis=str(e)[:300], ctxTokens=0,
                    promptTokens=0, retrievalMs=0, answerMs=0, nItems=0,
                    ingestMs=ingest_ms)
@@ -226,11 +230,43 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
         finally:
             close_adapter(ad)
 
+    def failure_aborted() -> bool:
+        with failure_lock:
+            return bool(failure_state["aborted"])
+
+    def note_failure(rec) -> None:
+        fp = rec.get("errorFingerprint") if rec.get("error") else None
+        abort_reason = None
+        with failure_lock:
+            if fp is None:
+                failure_state["fingerprint"] = None
+                failure_state["count"] = 0
+            elif fp == failure_state["fingerprint"]:
+                failure_state["count"] += 1
+            else:
+                failure_state["fingerprint"] = fp
+                failure_state["count"] = 1
+            if (
+                fp is not None
+                and failure_state["count"] >= 5
+                and not failure_state["aborted"]
+            ):
+                failure_state["aborted"] = True
+                abort_reason = (
+                    "aborted after 5 consecutive identical errors "
+                    f"({fp}); last error: {rec.get('error', '')}"
+                )
+        if abort_reason:
+            record_skipped(name, dataset, abort_reason)
+
     def write_rec(f, rec):
+        public_rec = dict(rec)
+        public_rec.pop("errorFingerprint", None)
         with write_lock:
-            f.write(json.dumps(rec) + "\n")
+            f.write(json.dumps(public_rec) + "\n")
             f.flush()
             print(f"  {rec['qid']} {'PASS' if rec.get('correct') else 'fail'} ctx={rec['ctxTokens']}t")
+        note_failure(rec)
 
     def group_key(it):
         if it.get("group"):
@@ -255,6 +291,8 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                 if deadline_hit():
                     print("benchmark deadline reached; remaining competitor questions left for resume")
                     break
+                if failure_aborted():
+                    break
                 rec = answer_with_adapter(ad, it, ingest_ms if first else 0)
                 first = False
                 write_rec(f, rec)
@@ -274,6 +312,8 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                         if deadline_hit():
                             print("benchmark deadline reached; remaining competitor groups left for resume")
                             break
+                        if failure_aborted():
+                            break
                         futures.append(pool.submit(process_group, f, key, group_items))
                     for fut in as_completed(futures):
                         fut.result()
@@ -281,6 +321,8 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                 for key, group_items in groups.items():
                     if deadline_hit():
                         print("benchmark deadline reached; remaining competitor groups left for resume")
+                        break
+                    if failure_aborted():
                         break
                     process_group(f, key, group_items)
             return
@@ -298,6 +340,9 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                             print("benchmark deadline reached; remaining competitor questions left for resume")
                             idx = len(todo)
                             break
+                        if failure_aborted():
+                            idx = len(todo)
+                            break
                         pending.add(pool.submit(process, todo[idx]))
                         idx += 1
                     if not pending:
@@ -309,6 +354,8 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
             for it in todo:
                 if deadline_hit():
                     print("benchmark deadline reached; remaining competitor questions left for resume")
+                    break
+                if failure_aborted():
                     break
                 write_rec(f, process(it))
 
@@ -454,6 +501,97 @@ def _client_loop() -> _ClientLoopThread:
         return _CLIENT_LOOP
 
 
+class HindsightAPIError(RuntimeError):
+    """Hindsight HTTP error with a stable fingerprint for repeated-failure aborts."""
+
+    def __init__(self, status: int, body: str):
+        self.status = status
+        self.body = body
+        self.error_fingerprint = self._fingerprint(status, body)
+        super().__init__(f"hindsight-api HTTP {status} detail: {body}")
+
+    @staticmethod
+    def _fingerprint(status: int, body: str) -> str:
+        try:
+            detail = json.loads(body).get("detail")
+        except Exception:
+            detail = None
+        if isinstance(detail, list):
+            parts = []
+            for item in detail:
+                if not isinstance(item, dict):
+                    continue
+                loc = ".".join(str(part) for part in item.get("loc", []))
+                msg = re.sub(r"'[^']*'", "'<input>'", str(item.get("msg", "")))
+                parts.append(f"{item.get('type', 'error')}@{loc}:{msg}")
+            if parts:
+                return f"hindsight-api HTTP {status}: " + ";".join(parts)
+        return f"hindsight-api HTTP {status}"
+
+
+_LME_SESSION_DATE_RE = re.compile(
+    r"^(\d{4})/(\d{1,2})/(\d{1,2})(?:\s*\([^)]*\))?(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*$"
+)
+
+
+def hindsight_timestamp(value) -> str | None:
+    """Convert benchmark session dates to the ISO shape hindsight-api 1.3.0 accepts.
+
+    LongMemEval uses strings like ``2023/05/01 (Mon) 09:00`` and LoCoMo uses
+    strings like ``1:30 pm on 12 March, 2023``. Neither is valid for the
+    server's timestamp field, which only accepts ISO 8601 datetimes, null, or
+    the literal ``unset``. Unknown formats are sent as ``unset`` rather than
+    silently becoming the retention time.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.lower() == "unset":
+        return "unset"
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).isoformat()
+    except ValueError:
+        pass
+
+    match = _LME_SESSION_DATE_RE.match(text)
+    if match:
+        year, month, day, hour, minute, second = match.groups()
+        try:
+            return datetime(
+                int(year), int(month), int(day),
+                int(hour or 0), int(minute or 0), int(second or 0),
+            ).isoformat()
+        except ValueError:
+            pass
+
+    for fmt in (
+        "%I:%M %p on %d %B, %Y",
+        "%d %B, %Y",
+        "%B %d, %Y",
+        "%Y/%m/%d %H:%M",
+        "%Y/%m/%d",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%d",
+    ):
+        try:
+            return datetime.strptime(text, fmt).isoformat()
+        except ValueError:
+            pass
+
+    try:
+        import dateparser  # type: ignore
+        parsed = dateparser.parse(text)
+        if parsed is not None:
+            return parsed.isoformat()
+    except Exception:
+        pass
+    return "unset"
+
+
 class HindsightAdapter:
     """Client for the central `hindsight-api` server started by the notebook.
 
@@ -480,7 +618,16 @@ class HindsightAdapter:
         self._bank = "default"
 
     def _call(self, coro):
-        return self._loop.submit(coro, self._timeout + 30)
+        try:
+            return self._loop.submit(coro, self._timeout + 30)
+        except Exception as e:
+            status = getattr(e, "status", None)
+            body = getattr(e, "body", None)
+            if status is not None and body is not None:
+                if int(status) == 422:
+                    print(f"[hindsight] HTTP 422 detail body: {body}", flush=True)
+                raise HindsightAPIError(int(status), str(body)) from e
+            raise
 
     def reset(self, qid):
         self._bank = "b_" + re.sub(r"[^A-Za-z0-9_]", "_", qid)[:48]
@@ -495,7 +642,7 @@ class HindsightAdapter:
                 continue
             items.append({
                 "content": body,
-                "timestamp": (dates[si] if si < len(dates) else (sess[0].get("date") if sess and isinstance(sess[0], dict) else None)),
+                "timestamp": hindsight_timestamp(dates[si] if si < len(dates) else (sess[0].get("date") if sess and isinstance(sess[0], dict) else None)),
                 "context": "conversation session",
                 "document_id": f"{self._bank}_s{si}",
             })
