@@ -211,10 +211,58 @@ def ensure_postgres_pgvector() -> str:
     return url
 
 
+def hindsight_token_budgets(model: str = LLM_MODEL) -> dict[str, str]:
+    """Token budgets that keep Hindsight prompts + completions inside vLLM's context.
+
+    Hindsight 1.3.0 defaults to ``retain_max_completion_tokens=64000`` and
+    ``retain_chunk_size=3000``; against an 8192-token vLLM server every retain
+    call fails with HTTP 400. Budgets scale with the effective context length
+    and respect explicit ``HINDSIGHT_API_*`` overrides.
+    """
+    max_ctx = int(
+        os.environ.get("BENCH_EFFECTIVE_MAX_CTX")
+        or ("8192" if "32B" in model else "32768")
+    )
+    if max_ctx <= 8192:
+        defaults = {
+            "HINDSIGHT_API_RETAIN_CHUNK_SIZE": "1500",
+            "HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS": "2048",
+            "HINDSIGHT_API_CONSOLIDATION_MAX_TOKENS": "512",
+            "HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS": "1024",
+            "HINDSIGHT_API_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS": "1024",
+            "HINDSIGHT_API_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS_PER_OBSERVATION": "256",
+            "HINDSIGHT_API_REFLECT_MAX_CONTEXT_TOKENS": "4096",
+            "HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS": "1024",
+        }
+    else:
+        defaults = {
+            "HINDSIGHT_API_RETAIN_CHUNK_SIZE": "3000",
+            "HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS": "4096",
+            "HINDSIGHT_API_CONSOLIDATION_MAX_TOKENS": "1024",
+            "HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS": "2048",
+            "HINDSIGHT_API_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS": "2048",
+            "HINDSIGHT_API_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS_PER_OBSERVATION": "256",
+            "HINDSIGHT_API_REFLECT_MAX_CONTEXT_TOKENS": str(max(4096, max_ctx // 2)),
+            "HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS": "2048",
+        }
+    out = {k: os.environ.get(k, v) for k, v in defaults.items()}
+    chunk = int(out["HINDSIGHT_API_RETAIN_CHUNK_SIZE"])
+    completion = int(out["HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS"])
+    if completion <= chunk:
+        raise RuntimeError(
+            "Hindsight requires HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS "
+            f"({completion}) > HINDSIGHT_API_RETAIN_CHUNK_SIZE ({chunk}); "
+            "lower the chunk size or raise the completion budget"
+        )
+    return out
+
+
 def start_hindsight_api(model: str, database_url: str | None = None, port: int = 8888) -> subprocess.Popen:
     """Start the real hindsight-api server against the benchmark's local services."""
     database_url = database_url or ensure_postgres_pgvector()
     env = os.environ.copy()
+    budgets = hindsight_token_budgets(model)
+    env.update(budgets)
     env.update({
         "HINDSIGHT_API_DATABASE_URL": database_url,
         "HINDSIGHT_API_VECTOR_EXTENSION": "pgvector",
