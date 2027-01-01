@@ -143,10 +143,8 @@ _LME_ANSWER = (
     "History Chats:\n\n{ctx}\n\nCurrent Date: {date}\nQuestion: {q}\nAnswer:"
 )
 _LOCOMO_ANSWER = (
-    "You are an intelligent memory assistant. Answer the question based ONLY on the "
-    "retrieved conversation context below. Keep the answer short and specific. "
-    "If the context does not contain the answer, say you don't know.\n\n"
-    "Context:\n{ctx}\n\nQuestion: {q}\nAnswer:"
+    json.loads((Path(__file__).resolve().parents[2] / "lib" / "locomo-prompt.json").read_text())
+    + "\n\nContext:\n{ctx}\n\nQuestion: {q}\nAnswer:"
 )
 
 
