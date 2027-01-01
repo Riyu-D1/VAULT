@@ -139,3 +139,40 @@ describe("memory consolidation", () => {
     idx.stop();
   });
 });
+
+it("attributes named turns and consolidates state separately per person and bank", async () => {
+  const { idx, dir } = await testVault([
+    { path: "memory/work/2026-01-01.md", content: "**Eva** (D1:1): My favorite color is blue.\n\n**Sam** (D1:2): My favorite color is green." },
+    { path: "memory/home/2026-02-01.md", content: "**Eva** (D2:1): My favorite color is red." },
+  ]);
+  dirs.push(dir);
+  try {
+    const favorites = listFacts(idx.db).filter(f => f.predicate === "favorite:color");
+    expect(favorites.map(f => [f.bank, f.subject, f.sourceRef, f.status]).sort()).toEqual([
+      ["home", "eva", "D2:1", "active"],
+      ["work", "eva", "D1:1", "active"],
+      ["work", "sam", "D1:2", "active"],
+    ]);
+    expect(idx.db.db.prepare("SELECT bank FROM observations WHERE predicate='favorite:color'").all()).toHaveLength(3);
+  } finally {
+    idx.stop();
+  }
+});
+
+it("keeps multiple preferences and activities across dates", async () => {
+  const { idx, dir } = await testVault([
+    { path: "2026-01-01.md", content: "I enjoy painting. I camped in the woods." },
+    { path: "2026-02-01.md", content: "I enjoy swimming. I camped at the beach." },
+  ]);
+  dirs.push(dir);
+  try {
+    const facts = listFacts(idx.db).filter(f => ["enjoy", "camped"].includes(f.predicate));
+    expect(facts).toHaveLength(4);
+    expect(facts.every(f => f.status === "active")).toBe(true);
+    const observation = idx.db.db.prepare("SELECT text FROM observations WHERE predicate='enjoy'").get();
+    expect(observation).toEqual({ text: "user enjoy: swimming, painting" });
+    expect(idx.db.stats().conflicts).toBe(0);
+  } finally {
+    idx.stop();
+  }
+});

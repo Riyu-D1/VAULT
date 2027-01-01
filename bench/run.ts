@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { hindsightRecall } from "./lib/hindsight.js";
+import { prepareRun, sampleStrata } from "./lib/runs.js";
+import { deliveredEvidence, deliveredLmeEvidence } from "./lib/evidence.js";
 // Benchmark runner. Usage:
 //   npx tsx bench/run.ts --dataset lme_s --system engram --budget 3000 \
 //       --answer qwen2.5:7b --judge qwen2.5:7b --stride 5 [--limit 20] [--resume]
@@ -10,13 +14,13 @@
 
 import { parseArgs } from "node:util";
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VaultIndexer } from "../src/core/index.js";
 import { loadLongMemEval, loadLocomo, lmeDate, locomoSessions } from "./lib/datasets.js";
 import type { LmeItem, LocomoConv } from "./lib/datasets.js";
-import { vaultFromLme, vaultFromLocomo, indexVault } from "./lib/ingest.js";
+import { vaultFromLme, vaultFromLocomo, indexVault, lmeTurnId, lmeGoldOpaqueIds, renderLocomoTurn } from "./lib/ingest.js";
 import {
   lmeAnswerPrompt,
   lmeJudgePrompt,
@@ -47,16 +51,18 @@ const { values: args } = parseArgs({
     limit: { type: "string" },
     // --subset N: first N questions (stride 1) — quick smoke runs on Kaggle/CI.
     subset: { type: "string" },
+    conversation: { type: "string" },
     dev: { type: "boolean", default: false },
     lmeSplit: { type: "string", default: "" },
     concurrency: { type: "string", default: "1" },
     resume: { type: "boolean", default: true },
+    "no-resume": { type: "boolean", default: false },
     tag: { type: "string" },
   },
 });
 
 const budget = +args.budget!;
-const stride = args.subset ? 1 : +args.stride!;
+const stride = +args.stride!;
 const offset = +args.offset!;
 const limit = args.subset ? +args.subset : args.limit ? +args.limit : Infinity;
 const runName = args.tag ?? `${args.dataset}_${args.system}_b${budget}_${args.answer!.replace(/[:/]/g, "-")}`;
@@ -85,6 +91,8 @@ async function runPool<T>(items: T[], fn: (item: T) => Promise<void>): Promise<v
 
 interface Rec {
   qid: string;
+  error?: string;
+  evidence?: ReturnType<typeof deliveredEvidence> | ReturnType<typeof deliveredLmeEvidence>;
   dataset?: string;
   type: string;
   correct: boolean;
@@ -100,7 +108,7 @@ interface Rec {
 
 function doneIds(): Set<string> {
   const s = new Set<string>();
-  if (args.resume && existsSync(outFile)) {
+  if (!args["no-resume"] && args.resume && existsSync(outFile)) {
     for (const line of readFileSync(outFile, "utf8").split("\n")) {
       if (!line.trim()) continue;
       try {
@@ -136,7 +144,7 @@ function lmeContextText(item: LmeItem, mode: "full" | "oracle"): string {
     const sid = item.haystack_session_ids[i];
     if (mode === "oracle" && !item.answer_session_ids.includes(sid)) return;
     const date = item.haystack_dates[i];
-    const body = session.map((t) => `${t.role}: ${t.content}`).join("\n");
+    const body = session.map((t, j) => `**${t.role}** (${lmeTurnId(i, j)}): ${t.content}`).join("\n");
     parts.push(`Session Date: ${date}\n${body}`);
   });
   return parts.join("\n\n");
@@ -201,6 +209,7 @@ async function runLme() {
         type: item.question_type,
         correct: false,
         f1: 0,
+        error: String(e),
         hypothesis: `ERROR: ${String(e).slice(0, 200)}`,
         answer: item.answer,
         ctxTokens: 0,
@@ -292,25 +301,13 @@ function trimToBudget(text: string, maxTokens: number): string {
 // then recall(question) under the same token budget.
 const HINDSIGHT = process.env.HINDSIGHT_URL || "http://localhost:8888";
 async function hindsightCtx(item: LmeItem, budget: number): Promise<CtxResult> {
-  const bank = `lme-${item.question_id}`.replace(/[^a-zA-Z0-9-]/g, "-").slice(0, 60);
-  const t0 = Date.now();
-  for (let i = 0; i < item.haystack_sessions.length; i++) {
-    const session = item.haystack_sessions[i];
-    const date = item.haystack_dates[i];
-    const content = `Session date: ${date}\n` + session.map((t) => `${t.role}: ${t.content}`).join("\n");
-    await fetch(`${HINDSIGHT}/v1/default/banks/${encodeURIComponent(bank)}/memories`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, timestamp: date }),
-    });
-  }
-  const r = await fetch(
-    `${HINDSIGHT}/v1/default/banks/${encodeURIComponent(bank)}/memories/recall?query=${encodeURIComponent(item.question)}&budget_tokens=${budget}`
-  );
-  const j = (await r.json()) as { results?: { text: string }[] };
-  const context = (j.results ?? []).map((x) => x.text).join("\n\n");
-  return { context, tokens: countTokens(context), ms: Date.now() - t0, nItems: j.results?.length ?? 0 };
+  return hindsightRecall(HINDSIGHT, item.question_id, item.question, item.haystack_sessions.map((session, i) => ({
+    content: session.map((t, j) => `**${t.role}** (${lmeTurnId(i, j)}): ${t.content}`).join("\n"),
+    date: lmeDate(item.haystack_dates[i]).toISOString(),
+  })), budget);
 }
+
+
 
 async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: CtxResult) {
   const prompt = lmeAnswerPrompt(ctx.context, item.question_date, item.question);
@@ -325,6 +322,8 @@ async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: Ctx
   record({
     qid: item.question_id,
     type: item.question_type + (isAbs ? "/abs" : ""),
+    evidence: deliveredLmeEvidence(ctx.context, lmeGoldOpaqueIds(item), item.haystack_sessions.flatMap((session, i) =>
+      session.flatMap((turn, j) => turn.has_answer === true ? [lmeTurnId(i, j)] : []))),
     correct: jr.correct,
     f1: +f.toFixed(3),
     hypothesis: ans.text.slice(0, 2000),
@@ -349,31 +348,34 @@ async function runLocomo() {
   mkdirSync(OUT, { recursive: true });
   mkdirSync(WORK, { recursive: true });
 
-  let remaining = limit;
+  const devIds = args.dev ? loadLocomoDev50Ids() : null;
+  const eligible = convs.filter(conv => !args.conversation || conv.sample_id === args.conversation)
+    .flatMap(conv => conv.qa.map((qa, idx) => ({ conv, qa, idx }))
+      .filter(({ qa, idx }) => qa.category >= 1 && qa.category <= 4 && qa.answer != null
+        && (!devIds || devIds.has(`${conv.sample_id}#${idx}`))))
+    .filter((_, i) => (i + offset) % stride === 0);
+  const selected = args.conversation ? eligible.slice(0, limit)
+    : sampleStrata(eligible, ({ conv, qa }) => `${conv.sample_id}/${qa.category}`, limit);
   for (const conv of convs) {
-    if (remaining <= 0) break;
-    const devIds = args.dev ? loadLocomoDev50Ids() : null;
-    const qas = conv.qa
-      .map((qa, idx) => ({ qa, idx }))
-      .filter(({ qa }) => qa.category >= 1 && qa.category <= 4)
-      .filter(({ qa, idx }) => !devIds || devIds.has(`${conv.sample_id}#${idx}`))
-      .filter((_, i) => (i + offset) % stride === 0)
-      .slice(0, remaining);
-    remaining -= qas.length;
+    const qas = selected.filter(row => row.conv === conv);
     const todo = qas.filter(({ idx }) => !done.has(`${conv.sample_id}#${idx}`));
     if (!todo.length) continue;
     console.log(`conv ${conv.sample_id}: ${todo.length} questions`);
     // external systems (fullctx) read the raw conversation; indexed systems get a vault
     if (!system) {
-      const sharedCtx = args.system === "oracle" ? null : fullLocomoCtx(conv);
+      const sharedCtx = args.system === "fullctx" ? fullLocomoCtx(conv) : null;
       await runPool(todo, async ({ qa, idx }) => {
         const qid = `${conv.sample_id}#${idx}`;
         try {
-          const ctx = sharedCtx ?? oracleLocomoCtx(conv, qa);
+          const ctx = args.system === "hindsight"
+            ? await hindsightRecall(HINDSIGHT, qid, qa.question, locomoSessions(conv.conversation).map(s => ({
+              content: s.turns.map(renderLocomoTurn).join("\n"), date: s.date,
+            })), budget)
+            : sharedCtx ?? oracleLocomoCtx(conv, qa);
           await answerLocomo(conv, qid, qa, ctx);
         } catch (e) {
           console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
-          record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
+          record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, error: String(e), hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
         }
       });
       continue;
@@ -388,7 +390,7 @@ async function runLocomo() {
           await answerLocomo(conv, qid, qa, ctx);
         } catch (e) {
           console.error(`  ${qid}: ${String(e).slice(0, 160)}`);
-          record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
+          record({ qid, type: `cat${qa.category}`, correct: false, f1: 0, error: String(e), hypothesis: `ERROR ${String(e).slice(0, 150)}`, answer: "", ctxTokens: 0, promptTokens: 0, retrievalMs: 0, answerMs: 0, nItems: 0 });
         }
       });
     });
@@ -398,7 +400,7 @@ async function runLocomo() {
 function fullLocomoCtx(conv: LocomoConv): CtxResult {
   const t0 = Date.now();
   const text = locomoSessions(conv.conversation)
-    .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
+    .map((s) => `Session Date: ${s.date}\n` + s.turns.map(renderLocomoTurn).join("\n"))
     .join("\n\n");
   const trimmed = trimToBudget(text, fullContextTokenCap());
   return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
@@ -413,7 +415,7 @@ function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxRes
     const turns = s.turns.filter((t) => wanted.has(t.dia_id));
     if (!turns.length) continue;
     found += turns.length;
-    parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"));
+    parts.push(`Session Date: ${s.date}\n` + turns.map(renderLocomoTurn).join("\n"));
   }
   const text = parts.join("\n\n");
   const trimmed = trimToBudget(text, fullContextTokenCap());
@@ -433,6 +435,7 @@ async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][
   record({
     qid,
     type: `cat${qa.category}`,
+    evidence: deliveredEvidence(ctx.context, qa.evidence ?? [], ans.text),
     correct: jr.correct,
     f1: +f1(ans.text, ref).toFixed(3),
     hypothesis: ans.text.slice(0, 2000),
@@ -449,13 +452,11 @@ async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][
 
 
 async function main() {
-  const t0 = Date.now();
   if (!args.system) throw new Error("--system required");
   if (!SYSTEMS[args.system] && !["fullctx", "oracle", "hindsight"].includes(args.system))
     throw new Error(`unknown system ${args.system}; have ${Object.keys(SYSTEMS).join(",")}, fullctx, oracle, hindsight`);
   // Reproducibility metadata: models, seed, commit, GPU, timings → .meta.json
   // alongside the .jsonl results in OUT.
-  const metaFile = outFile.replace(/\.jsonl$/, ".meta.json");
   let commit = process.env.ENGRAM_COMMIT || "";
   if (!commit) {
     try {
@@ -472,16 +473,19 @@ async function main() {
     llm_backend: process.env.BENCH_MOCK_LLM === "1" ? "mock"
       : process.env.BENCH_LLM_BASE_URL ? `openai:${process.env.BENCH_LLM_BASE_URL}`
       : `ollama:${process.env.OLLAMA_HOST || "http://localhost:11434"}`,
-    started_at: new Date(t0).toISOString(),
+    limit: args.limit ?? null, dev: args.dev, lmeSplit: args.lmeSplit,
+    conversation: args.conversation ?? null,
+    dataHash: createHash("sha256").update(JSON.stringify(args.dataset === "locomo" ? loadLocomo()
+      : loadLongMemEval(args.dataset === "lme_oracle" ? "oracle" : "s"))).digest("hex"),
+    retrievalConfigHash: createHash("sha256").update(JSON.stringify(Object.entries(process.env)
+      .filter(([key]) => /^(?:ENGRAM_|BENCH_|OLLAMA_HOST$|HINDSIGHT_URL$)/.test(key)
+        && !/DEADLINE|DIR$/.test(key)).sort(([a], [b]) => a.localeCompare(b)))).digest("hex"),
   };
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+  const finish = prepareRun(outFile, meta, !!args.resume && !args["no-resume"]);
   if (args.dataset === "locomo") await runLocomo();
   else await runLme();
-  meta.finished_at = new Date().toISOString();
-  meta.elapsed_s = Math.round((Date.now() - t0) / 1000);
-  writeFileSync(metaFile, JSON.stringify(meta, null, 2));
-  console.log(`done in ${meta.elapsed_s}s → ${outFile}`);
+  console.log(`done in ${finish()}s → ${outFile}`);
 }
 
 await main();

@@ -1,7 +1,12 @@
+import { deliverTurnCaptions } from "./captions.js";
+import { attributeBridge } from "./bridge.js";
+import { renderTurn } from "./turns.js";
+import { packDialogue } from "./pack.js";
+import { dialogueTurns } from "./turns.js";
 import type { EngramDB, ChunkRow } from "./db.js";
 import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
-import { overlapsRange } from "./timeparse.js";
+import { calendarDifference, overlapsRange } from "./timeparse.js";
 import { memoryDigest } from "./digest.js";
 import { rerankPairs, rerankerEnabled } from "./rerank.js";
 import {
@@ -214,11 +219,17 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
   return map;
 }
 
+function namedSpeakerMatches(speaker: string, analysis: QueryAnalysis): boolean {
+  const name = speaker.toLowerCase();
+  return analysis.entities.some(entity => entity.toLowerCase().split(/\s+and\s+/)
+    .some(part => part.replace(/['’]s$/, "") === name));
+}
+
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
-  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
+  let rows: { chunk_id: number; subject: string; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
   try {
     rows = db.db
-      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind, source FROM facts ORDER BY date DESC LIMIT 6000")
+      .prepare("SELECT chunk_id, subject, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind, source FROM facts ORDER BY date DESC LIMIT 6000")
       .all() as typeof rows;
   } catch {
     return new Map();
@@ -226,9 +237,10 @@ function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): Chann
   if (!rows.length) return new Map();
   const scored = rows
     .map((r) => {
-      const cov = termCoverage(analysis.terms, r.text + " " + r.object + " " + r.predicate);
-      const rare = termCoverage(analysis.rareTerms, r.text + " " + r.object);
+      const cov = termCoverage(analysis.terms, r.subject + " " + r.text + " " + r.object + " " + r.predicate);
+      const rare = termCoverage(analysis.rareTerms, r.subject + " " + r.text + " " + r.object);
       let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
+      if (namedSpeakerMatches(r.subject, analysis)) score += 0.15;
       if (r.predicate === "mentioned") score -= 0.14;
       if (analysis.cues.userCentric) score += r.source === "assistant" ? -0.18 : r.source === "user" ? 0.08 : 0;
       if (r.predicate === "event_mention" && r.source !== "assistant" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
@@ -360,10 +372,11 @@ function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number
   if (analysis.cues.numeric && /\b\d+(?:\.\d+)?\b/.test(chunk.text)) s += 0.08;
   if (analysis.cues.date && /\b(\d{4}-\d{2}-\d{2}|january|february|march|april|may|june|july|august|september|october|november|december|yesterday|today|tomorrow)\b/i.test(chunk.text)) s += 0.08;
   if (analysis.cues.userCentric) {
-    const userLines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+    const userLines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
     const hit = userLines.some((l) => analysis.rareTerms.some((t) => l.toLowerCase().includes(t)));
     if (hit) s += 0.1;
   }
+  if (analysis.entities.length) s += 0.28 * userTurnEvidence(chunk, analysis, true);
   // Proximity: two or more discriminative terms close together are much more
   // valuable than the same terms scattered across a long session.
   const positions = analysis.rareTerms
@@ -480,7 +493,7 @@ const ACTION_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|fin
  * instance in user evidence. */
 function sportsParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!/\bsports?\b|\bathletic\b/i.test(analysis.raw)) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   let hits = 0;
   for (const line of lines) if (ACTION_COMPLETION_RE.test(line) && SPORT_INSTANCE_RE.test(line)) hits++;
   return Math.min(1, hits);
@@ -493,7 +506,7 @@ const COOKING_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|fi
  * memory names the concrete food and a completion verb ("baked a cake"). */
 function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!/\b(?:cook\w*|bak\w*|food|meal|dish|recipe|dessert)\b/i.test(analysis.raw)) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   const contextTerms = analysis.rareTerms.filter((t) => !/^(cook\w*|bak\w*|food|meal|dish|recipe|dessert|couple|few|several|days?|weeks?|months?)$/.test(t));
   let hits = 0;
   let contextualHits = 0;
@@ -511,7 +524,7 @@ function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): nu
 
 function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!(analysis.cues.userCentric && analysis.terms.includes("previous") && analysis.terms.some((t) => ["occupation", "job", "role", "profession", "career"].includes(t)))) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   if (!lines.length) return 0;
   const hit = lines.some((line) => /\b(?:previous|former|prior)\s+(?:role|job|position|occupation)|\bused\s+to\s+(?:work|be)\s+(?:as|a|an)\b|\bwas\s+(?:a|an)\s+[a-z][a-z -]{2,40}\s+(?:at|for)\b/i.test(line));
   return hit ? 1 : 0;
@@ -519,7 +532,7 @@ function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): 
 
 function monetaryParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!(analysis.cues.userCentric && (analysis.cues.numeric || analysis.type === "count") && analysis.terms.some((t) => ["money", "spend", "spent", "cost", "paid", "price"].includes(t)))) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   if (!lines.length) return 0;
   const hit = lines.some((line) => {
     const payment = /\b(?:paid|spent)\b[^.\n]{0,45}\$\d|\$\d+[^.\n]{0,45}\b(?:paid|spent)\b/i.test(line);
@@ -536,7 +549,7 @@ function achievementStateEvidence(chunk: ChunkRow, analysis: QueryAnalysis): num
 
 function acquisitionLifecycleEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!(analysis.cues.userCentric && analysis.terms.some((t) => ["new", "invest", "bought", "purchased", "got", "acquired"].includes(t)))) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   if (!lines.length) return 0;
   const kitchenQuery = analysis.terms.some((t) => ["kitchen", "gadget", "appliance", "cookware"].includes(t));
   const appliance = /\b(?:instant pot|air fryer|blender|slow cooker|pressure cooker|food processor|toaster oven|stand mixer|espresso machine|coffee maker|microwave|juicer)\b/i;
@@ -573,19 +586,19 @@ function firstPersonActionHit(line: string, verb: string): boolean {
 
 /** User-turn evidence is much stronger than assistant advice for questions
  * about what the user did, attended, bought, or prefers. Returns 0..1. */
-function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
-  if (!analysis.cues.userCentric) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
-  if (!lines.length) return 0;
+function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis, namedOnly = false): number {
+  if (!analysis.cues.userCentric && !analysis.entities.length) return 0;
   let hits = 0;
-  for (const line of lines) {
-    const lower = line.toLowerCase();
-    if (analysis.cues.actionVerb) {
-      if (firstPersonActionHit(line, analysis.cues.actionVerb)) hits++;
-      else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits += 0.2;
-    } else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
+  for (const turn of dialogueTurns(chunk.text)) {
+    const named = namedSpeakerMatches(turn.speaker, analysis);
+    if (!named && (namedOnly || !analysis.cues.userCentric || turn.speaker.toLowerCase() !== "user")) continue;
+    const body = turn.text.toLowerCase();
+    const topical = analysis.rareTerms.some(t => termInText(t, body));
+    if (analysis.cues.actionVerb && firstPersonActionHit(body, analysis.cues.actionVerb)) hits += 1;
+    else if (topical) hits += analysis.cues.actionVerb ? 0.2 : 0.6;
+    else if (named && analysis.cues.enumeration && /\bi(?:'ve| have)?\s+[a-z]+(?:ed|ing)\b/.test(body)) hits += 0.25;
   }
-  return Math.max(Math.min(1, hits / 2), typedEpisodicEvidence(chunk, analysis));
+  return Math.max(Math.min(1, hits / 2), namedOnly ? 0 : typedEpisodicEvidence(chunk, analysis));
 }
 
 
@@ -652,6 +665,51 @@ function applyDenseConsensus(pages: PageCandidate[], vecRanks: ChannelRanks, ana
   const second = scored[1];
   if (second && top.mass < second.mass * 1.25) return;
   top.page.final *= 1 + 0.5 * Math.min(1, top.mass / 0.75);
+}
+
+function enumerationCandidates(
+  db: EngramDB, analysis: QueryAnalysis, primaryPaths: Set<string>, pathPrefix = "",
+): { chunk: ChunkRow; snippet: string; score: number }[] {
+  if ((!analysis.cues.enumeration && analysis.type !== "count") || analysis.cues.duration ||
+      /\b(?:would|could|might|likely)\b/i.test(analysis.raw)) return [];
+  if (!analysis.cues.userCentric && !analysis.entities.length) return [];
+  const names = new Set(analysis.entities.flatMap(queryTerms));
+  const shared = /\b(?:in common|share)\??$/i.test(analysis.raw);
+  const topical = analysis.rareTerms.filter(t => !names.has(t) && !/^\d/.test(t)
+    && !/^(?:different|separate|various|total|across|both|common|share)$/.test(t));
+  const terms = [...new Set([...topical, ...(shared ? ["like", "love", "enjoy", "hobby", "favorite"] : [])])];
+  const prefixes = terms.flatMap(term => {
+    const stem = term.replace(/(?:ptions?|ments?|ing|ed|es|s)$/, "");
+    return stem.length >= 5 && stem !== term ? [term, stem] : [term];
+  });
+  if (!terms.length) return [];
+  const rows = db.db.prepare(`
+    SELECT c.* FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid
+    WHERE chunks_fts MATCH ? AND substr(c.path, 1, length(?)) = ?
+    ORDER BY rank, c.id LIMIT 160
+  `).all(ftsQuery(prefixes), pathPrefix, pathPrefix) as ChunkRow[];
+  const byPath = new Map<string, { chunk: ChunkRow; snippet: string; score: number }>();
+  for (const chunk of rows) {
+    if (primaryPaths.has(chunk.path) || (analysis.temporal.explicit &&
+        !dateOverlap(dateList(chunk), analysis.temporal.since, analysis.temporal.until))) continue;
+    for (const turn of dialogueTurns(chunk.text)) {
+      const correctSpeaker = namedSpeakerMatches(turn.speaker, analysis)
+        || (analysis.cues.userCentric && turn.speaker.toLowerCase() === "user");
+      if (!correctSpeaker) continue;
+      const action = analysis.cues.actionVerb;
+      const performed = action && firstPersonActionHit(turn.text, action);
+      const text = queryTerms(turn.text);
+      const matches = terms.filter(term => termInText(term, turn.text.toLowerCase()) ||
+        (term.length >= 6 && prefixes.some(prefix => prefix !== term && term.startsWith(prefix)
+          && text.some(word => word.startsWith(prefix))))).length;
+      if (!matches && !performed) continue;
+      const score = Number(!!performed) + matches / terms.length;
+      const snippet = renderTurn(turn);
+      if (countTokens(snippet) > 105 || score <= (byPath.get(chunk.path)?.score ?? 0)) continue;
+      byPath.set(chunk.path, { chunk, snippet, score });
+    }
+  }
+  return [...byPath.values()].sort((a, b) => b.score - a.score || a.chunk.path.localeCompare(b.chunk.path)).slice(0, 4);
 }
 
 async function packHits(
@@ -724,14 +782,35 @@ ${p.rep.text}`));
   const seenSnippets: Set<string>[] = [];
   let used = 0;
   const minUniquePages = Math.min(8, pages.length);
+  const sweep = budget >= 900 && maxHits >= 8
+    ? enumerationCandidates(db, analysis, new Set(pages.slice(0, 8).map(page => page.path)), opts.pathPrefix)
+    : [];
+  const reserved: typeof sweep = [];
+  let reserve = 0;
+  for (const candidate of sweep) {
+    const cost = countTokens(candidate.snippet) + 24;
+    if (reserve + cost > Math.min(440, Math.floor(budget * 0.16))) continue;
+    reserved.push(candidate);
+    reserve += cost;
+  }
+  let packBudget = budget - reserve;
+  let packLimit = maxHits - reserved.length;
 
-  const emit = (p: PageCandidate, chunk: ChunkRow): boolean => {
-    if (hits.length >= maxHits) return false;
-    const snippet = bestWindow(chunk.text, analysis.rareTerms.length ? analysis.rareTerms : analysis.terms, snipTok);
+  const emit = (p: PageCandidate, chunk: ChunkRow, excerpt?: string): boolean => {
+    if (hits.length >= packLimit) return false;
+    const terms = analysis.rareTerms.length ? analysis.rareTerms : analysis.terms;
+    const cap = Math.min(snipTok, packBudget - used - 24);
+    if (cap <= 0) return false;
+    const snippet = excerpt ?? packDialogue(chunk.text, terms, cap, (speaker, text) => {
+      if (!namedSpeakerMatches(speaker, analysis)
+        && !(analysis.cues.userCentric && speaker.toLowerCase() === "user")) return 0;
+      const action = analysis.cues.actionVerb;
+      return 0.22 + (action && firstPersonActionHit(text, action) ? 0.42 : 0);
+    }) ?? bestWindow(chunk.text, terms, cap);
     const sig = snippetSignature(snippet);
     if (seenSnippets.some((s) => jaccard(s, sig) > 0.86)) return false;
     const t = countTokens(snippet) + 24; // +citation overhead
-    if (used + t > budget && hits.length > 0) return false;
+    if (used + t > packBudget) return false;
     used += t;
     seenSnippets.push(sig);
     perFile.set(chunk.path, (perFile.get(chunk.path) ?? 0) + 1);
@@ -762,7 +841,7 @@ ${p.rep.text}`));
     const covered = new Set<string>();
     const pool = [...pages];
     const denom = Math.max(1, analysis.rareTerms.length);
-    while (pool.length && used < budget && hits.length < maxHits) {
+    while (pool.length && used < packBudget && hits.length < packLimit) {
       let bestI = 0;
       let bestScore = -Infinity;
       for (let i = 0; i < pool.length; i++) {
@@ -772,7 +851,7 @@ ${p.rep.text}`));
         // Aggregation questions need repeated mentions of the same facet across
         // many sessions; treating those repetitions as redundant hides exactly
         // the evidence the question asks us to count or combine.
-        const aggregate = analysis.type === "count" || analysis.cues.order || analysis.type === "temporal";
+        const aggregate = analysis.cues.enumeration || analysis.type === "count" || analysis.cues.order || analysis.type === "temporal";
         const score = aggregate ? base * 0.96 + novel * 0.06 : base * 0.78 + novel * 0.34;
         if (score > bestScore) { bestScore = score; bestI = i; }
       }
@@ -782,9 +861,21 @@ ${p.rep.text}`));
     }
   } else {
     for (const p of pages) {
-      if (used >= budget || hits.length >= maxHits) break;
+      if (used >= packBudget || hits.length >= packLimit) break;
       emit(p, p.rep);
     }
+  }
+
+  packBudget = budget;
+  packLimit = maxHits;
+  for (const { chunk, snippet, score } of reserved) {
+    if (perFile.has(chunk.path)) continue;
+    const page: PageCandidate = {
+      path: chunk.path, chunks: [chunk], ranks: {}, fused: 0, heuristic: 0,
+      final: 0, rep: chunk, channels: ["enumeration"],
+    };
+    page.heuristic = score / 2;
+    emit(page, chunk, snippet);
   }
 
   // Only after every strong distinct page had a chance may a second chunk from
@@ -857,18 +948,52 @@ export async function recall(
   const digest = process.env.ENGRAM_MEMORY_DIGEST === "0"
     ? { text: "", tokens: 0, n: 0 }
     : memoryDigest(db, question, analysis, digestBudget, opts.pathPrefix);
-  const evidenceBudget = Math.max(128, totalBudget - digest.tokens);
+  const evidenceBudget = Math.max(0, totalBudget - digest.tokens);
   const { hits } = await fusedQuery(db, question, { ...opts, budgetTokens: evidenceBudget });
+  const bridge = attributeBridge(db, analysis, hits, opts.pathPrefix);
+  if (bridge && hits.length && (opts.maxHits ?? 12) > 1) {
+    const snippet = renderTurn(bridge.answer);
+    if (countTokens(snippet) <= Math.min(125, Math.floor(evidenceBudget / 12))) {
+      const chunk = bridge.chunk;
+      const hit: Hit = {
+        chunkId: chunk.id, path: chunk.path, headingPath: chunk.heading_path,
+        startLine: chunk.start_line, endLine: chunk.end_line, snippet,
+        score: hits[0].score, channels: ["attribute-bridge"], dates: dateList(chunk),
+        tokens: countTokens(snippet) + 24, why: `same speaker resolves “${bridge.phrase}”`,
+      };
+      hits.splice(Math.min(6, hits.length), 0, hit);
+      hits.length = Math.min(hits.length, opts.maxHits ?? 12);
+    }
+  }
+  // Put source-backed answers first in chronological order when chronology is
+  // directly requested. Do the arithmetic only over excerpts actually delivered.
+  const chronological = /^\s*(?:in what order|what (?:was|is) the (?:order|sequence)|list .+ chronologically)\b/i.test(question);
   const lines: string[] = [];
   if (digest.text) lines.push(digest.text);
-  hits.forEach((h, i) => {
+  const delivered: Hit[] = [];
+  for (const h of chronological
+    ? [...hits].sort((a, b) => (a.dates[0] ?? "9999").localeCompare(b.dates[0] ?? "9999"))
+    : hits) {
     const ref = `${h.path}${h.headingPath ? "#" + h.headingPath.split(" > ").pop() : ""}`;
     const date = h.dates.length ? ` (${h.dates[0]})` : "";
-    lines.push(`[${i + 1}] ${ref}${date}
-${h.snippet}`);
-  });
-  const context = lines.join("\n\n");
-  return { context, hits, tokensUsed: digest.tokens + hits.reduce((a, h) => a + h.tokens, 0) };
+    const block = `[${delivered.length + 1}] ${ref}${date}
+${h.snippet}`;
+    if (countTokens([...lines, block].join("\n\n")) > totalBudget) continue;
+    lines.push(block);
+    delivered.push(h);
+  }
+  const calculation = calendarDifference(question,
+    delivered.map((hit, i) => ({ text: hit.snippet, citation: i + 1, date: hit.dates[0] })), now);
+  if (calculation) {
+    const annotated = [...lines, calculation].join("\n\n");
+    if (countTokens(annotated) <= totalBudget) lines.push(calculation);
+    else if (digest.text && countTokens([...lines.slice(1), calculation].join("\n\n")) <= totalBudget) {
+      lines.shift();
+      lines.push(calculation);
+    }
+  }
+  const context = deliverTurnCaptions(db, lines, delivered, totalBudget);
+  return { context, hits: delivered, tokensUsed: countTokens(context) };
 }
 
 // ---------- progressive disclosure helpers ----------

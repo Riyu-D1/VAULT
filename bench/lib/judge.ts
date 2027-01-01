@@ -1,3 +1,4 @@
+import locomoInstructions from "./locomo-prompt.json";
 // Judge prompts, verbatim from LongMemEval's official evaluate_qa.py
 // (github.com/xiaowu0162/LongMemEval, MIT). LoCoMo has no canonical judge —
 // we reuse the binary yes/no pattern and report F1 alongside.
@@ -84,7 +85,7 @@ export function lmeAnswerPrompt(context: string, questionDate: string, question:
 }
 
 export function locomoAnswerPrompt(context: string, question: string): string {
-  return `You are an intelligent memory assistant. Answer the question based ONLY on the retrieved conversation context below. Keep the answer short and specific. If the context does not contain the answer, say you don't know.\n\nContext:\n${context}\n\nQuestion: ${question}\nAnswer:`;
+  return `${locomoInstructions}\n\nContext:\n${context}\n\nQuestion: ${question}\nAnswer:`;
 }
 
 export { countTokens };

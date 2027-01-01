@@ -126,7 +126,7 @@ export function setBankPolicy(idx: VaultIndexer, bank: string, policy: BankPolic
 
 export function listConflicts(idx: VaultIndexer, bank?: string) {
   const rows = bank
-    ? idx.db.db.prepare(`SELECT DISTINCT c.* FROM conflicts c JOIN facts f ON f.subject=c.subject AND f.predicate=c.predicate WHERE f.bank=? ORDER BY last_seen DESC`).all(cleanBankId(bank))
+    ? idx.db.db.prepare(`SELECT * FROM conflicts WHERE bank=? ORDER BY last_seen DESC`).all(cleanBankId(bank))
     : idx.db.db.prepare("SELECT * FROM conflicts ORDER BY last_seen DESC").all();
   return rows;
 }

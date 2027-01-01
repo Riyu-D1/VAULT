@@ -4,7 +4,8 @@
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { initVault, VaultIndexer } from "../../src/core/index.js";
-import type { LmeItem } from "./datasets.js";
+import { renderTurn } from "../../src/core/turns.js";
+import type { LmeItem, LocomoTurn } from "./datasets.js";
 import { lmeDate, type LocomoConv, locomoSessions } from "./datasets.js";
 
 const esc = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -27,6 +28,19 @@ export function lmeGoldOpaqueIds(item: LmeItem): string[] {
     .map(opaqueLmeSessionId);
 }
 
+export function locomoTurnText(turn: LocomoTurn): string {
+  const caption = esc(turn.blip_caption ?? "");
+  return [esc(turn.text), caption && `[Image caption: ${caption}]`].filter(Boolean).join(" ");
+}
+
+export function renderLocomoTurn(turn: LocomoTurn): string {
+  return renderTurn({ speaker: turn.speaker, ref: turn.dia_id, text: locomoTurnText(turn) });
+}
+
+export function lmeTurnId(sessionIndex: number, turnIndex: number): string {
+  return `${opaqueLmeSessionId(sessionIndex)}:t${turnIndex + 1}`;
+}
+
 /** Write an LME haystack as session notes; returns vault dir. */
 export function vaultFromLme(root: string, item: LmeItem): string {
   const dir = join(root, item.question_id);
@@ -37,7 +51,7 @@ export function vaultFromLme(root: string, item: LmeItem): string {
     const iso = lmeDate(date).toISOString().slice(0, 10);
     const sid = opaqueLmeSessionId(i);
     const body = session
-      .map((t) => `**${t.role}**: ${esc(t.content)}`)
+      .map((t, j) => renderTurn({ speaker: t.role, ref: lmeTurnId(i, j), text: esc(t.content) }))
       .join("\n\n");
     const md = `---\ndate: ${iso}\nsession_id: ${sid}\ntags: [chat-session]\n---\n\n# Session ${iso} (${sid})\n\n${body}\n`;
     writeIfChanged(join(dir, "sessions", `${iso}_${sid}.md`), md);
@@ -51,8 +65,10 @@ export function vaultFromLocomo(root: string, conv: LocomoConv): string {
   if (process.env.BENCH_REUSE_VAULTS !== "1") rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "sessions"), { recursive: true });
   for (const s of locomoSessions(conv.conversation)) {
-    const body = s.turns.map((t) => `**${t.speaker}** (${t.dia_id}): ${esc(t.text)}`).join("\n\n");
-    const md = `---\ndate: ${s.date}\nsession_id: ${s.id}\ntags: [chat-session]\n---\n\n# ${s.id} ${s.date}\n\n${body}\n`;
+    const body = s.turns.map(t => renderTurn({ speaker: t.speaker, ref: t.dia_id, text: esc(t.text) })).join("\n\n");
+    const captions = Object.fromEntries(s.turns.flatMap(turn =>
+      turn.blip_caption?.trim() ? [[turn.dia_id, esc(turn.blip_caption)]] : []));
+    const md = `---\nturn_captions: ${JSON.stringify(captions)}\ndate: ${s.date}\nsession_id: ${s.id}\ntags: [chat-session]\n---\n\n# ${s.id} ${s.date}\n\n${body}\n`;
     writeIfChanged(join(dir, "sessions", `${s.date}_${s.id}.md`), md);
   }
   return dir;
