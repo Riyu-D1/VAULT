@@ -78,9 +78,18 @@ def _items_lme() -> list[dict]:
         "qid": it["question_id"],
         "type": it["question_type"] + ("/abs" if it["question_id"].endswith("_abs") else ""),
         "question": it["question"], "answer": it["answer"],
-        "question_date": it["question_date"], "sessions": it["haystack_sessions"],
+        "question_date": it["question_date"], "sessions": [
+            [dict(turn, source_ref=f"s{i:03}:t{j + 1}") for j, turn in enumerate(session)]
+            for i, session in enumerate(it["haystack_sessions"])
+        ],
         "dates": it["haystack_dates"],
     } for it in data]
+
+
+def _locomo_text(turn):
+    caption = " ".join((turn.get("blip_caption") or "").split())
+    text = " ".join(turn["text"].split())
+    return " ".join(part for part in (text, f"[Image caption: {caption}]" if caption else "") if part)
 
 
 def _items_locomo() -> list[dict]:
@@ -93,7 +102,7 @@ def _items_locomo() -> list[dict]:
         keys = sorted((k for k in conv["conversation"] if k.startswith("session_")
                        and k.count("_") == 1), key=lambda k: int(k.split("_")[1]))
         for k in keys:
-            sessions.append([{"role": t["speaker"], "content": t["text"],
+            sessions.append([{"role": t["speaker"], "content": _locomo_text(t), "source_ref": t["dia_id"],
                               "date": conv["conversation"].get(f"{k}_date_time", "")}
                              for t in conv["conversation"][k]])
         for i, qa in enumerate(conv["qa"]):

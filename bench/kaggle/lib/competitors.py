@@ -26,6 +26,12 @@ from nbcommon import (
     RESULTS_DIR, done_qids, gpu_info, secret,
 )
 
+def render_source_turn(turn: dict) -> str:
+    ref = turn.get("source_ref")
+    label = turn["role"]
+    return f"**{label}** ({ref}): {turn['content']}" if ref else f"{label}: {turn['content']}"
+
+
 # ---------------- shared LLM + scoring ----------------
 
 try:
@@ -390,7 +396,10 @@ class Mem0Adapter:
 
     def ingest(self, it):
         for sess in it.get("sessions", []):
-            msgs = [{"role": t["role"], "content": t["content"]} for t in sess]
+            msgs = [{
+                "role": t["role"] if t["role"] in ("user", "assistant", "system") else "user",
+                "content": render_source_turn(t) if t.get("source_ref") else t["content"],
+            } for t in sess]
             self._m.add(msgs, user_id=self._uid)
 
     def context(self, question, budget):
@@ -437,7 +446,7 @@ class BasicMemoryAdapter:
     def ingest(self, it):
         # one markdown note per session; current basic-memory versions index on write
         for i, sess in enumerate(it.get("sessions", [])):
-            body = "\n\n".join(f"**{t['role']}**: {t['content']}" for t in sess)
+            body = "\n\n".join(render_source_turn(t) for t in sess)
             r = subprocess.run(
                 ["bm", "tool", "write", "--title", f"session_{i}", "--directory", "sessions"],
                 env=self._env, input=body, capture_output=True, text=True, timeout=120)
@@ -636,7 +645,7 @@ class HindsightAdapter:
         sessions = it.get("sessions", [])
         dates = it.get("dates", [])
         for si, sess in enumerate(sessions):
-            body = "\n\n".join(f"{t['role']}: {t['content']}" for t in sess)
+            body = "\n\n".join(render_source_turn(t) for t in sess)
             if not body.strip():
                 continue
             items.append({
@@ -691,7 +700,7 @@ class GraphitiAdapter:
     def ingest(self, it):
         import asyncio
         for i, sess in enumerate(it.get("sessions", [])):
-            body = "\n".join(f"{t['role']}: {t['content']}" for t in sess)
+            body = "\n".join(render_source_turn(t) for t in sess)
             asyncio.run(
                 self._g.add_episode(f"{self._gid}_s{i}", body, source=__import__(
                     "graphiti_core.nodes", fromlist=["EpisodeType"]).EpisodeType.message,

@@ -1,3 +1,4 @@
+import { deliverTurnCaptions } from "./captions.js";
 import { packDialogue } from "./pack.js";
 import { dialogueTurns } from "./turns.js";
 import type { EngramDB, ChunkRow } from "./db.js";
@@ -368,7 +369,7 @@ function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number
   if (analysis.cues.numeric && /\b\d+(?:\.\d+)?\b/.test(chunk.text)) s += 0.08;
   if (analysis.cues.date && /\b(\d{4}-\d{2}-\d{2}|january|february|march|april|may|june|july|august|september|october|november|december|yesterday|today|tomorrow)\b/i.test(chunk.text)) s += 0.08;
   if (analysis.cues.userCentric) {
-    const userLines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+    const userLines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
     const hit = userLines.some((l) => analysis.rareTerms.some((t) => l.toLowerCase().includes(t)));
     if (hit) s += 0.1;
   }
@@ -489,7 +490,7 @@ const ACTION_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|fin
  * instance in user evidence. */
 function sportsParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!/\bsports?\b|\bathletic\b/i.test(analysis.raw)) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   let hits = 0;
   for (const line of lines) if (ACTION_COMPLETION_RE.test(line) && SPORT_INSTANCE_RE.test(line)) hits++;
   return Math.min(1, hits);
@@ -502,7 +503,7 @@ const COOKING_COMPLETION_RE = /\bi(?:\s+have|'ve)?(?:\s+(?:just|recently|also|fi
  * memory names the concrete food and a completion verb ("baked a cake"). */
 function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!/\b(?:cook\w*|bak\w*|food|meal|dish|recipe|dessert)\b/i.test(analysis.raw)) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   const contextTerms = analysis.rareTerms.filter((t) => !/^(cook\w*|bak\w*|food|meal|dish|recipe|dessert|couple|few|several|days?|weeks?|months?)$/.test(t));
   let hits = 0;
   let contextualHits = 0;
@@ -520,7 +521,7 @@ function cookingCompletionEvidence(chunk: ChunkRow, analysis: QueryAnalysis): nu
 
 function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!(analysis.cues.userCentric && analysis.terms.includes("previous") && analysis.terms.some((t) => ["occupation", "job", "role", "profession", "career"].includes(t)))) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   if (!lines.length) return 0;
   const hit = lines.some((line) => /\b(?:previous|former|prior)\s+(?:role|job|position|occupation)|\bused\s+to\s+(?:work|be)\s+(?:as|a|an)\b|\bwas\s+(?:a|an)\s+[a-z][a-z -]{2,40}\s+(?:at|for)\b/i.test(line));
   return hit ? 1 : 0;
@@ -528,7 +529,7 @@ function occupationalHistoryEvidence(chunk: ChunkRow, analysis: QueryAnalysis): 
 
 function monetaryParticipationEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!(analysis.cues.userCentric && (analysis.cues.numeric || analysis.type === "count") && analysis.terms.some((t) => ["money", "spend", "spent", "cost", "paid", "price"].includes(t)))) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   if (!lines.length) return 0;
   const hit = lines.some((line) => {
     const payment = /\b(?:paid|spent)\b[^.\n]{0,45}\$\d|\$\d+[^.\n]{0,45}\b(?:paid|spent)\b/i.test(line);
@@ -545,7 +546,7 @@ function achievementStateEvidence(chunk: ChunkRow, analysis: QueryAnalysis): num
 
 function acquisitionLifecycleEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
   if (!(analysis.cues.userCentric && analysis.terms.some((t) => ["new", "invest", "bought", "purchased", "got", "acquired"].includes(t)))) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
+  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*(?:\s+\([^)]*\))?:/i.test(l.trim()));
   if (!lines.length) return 0;
   const kitchenQuery = analysis.terms.some((t) => ["kitchen", "gadget", "appliance", "cookware"].includes(t));
   const appliance = /\b(?:instant pot|air fryer|blender|slow cooker|pressure cooker|food processor|toaster oven|stand mixer|espresso machine|coffee maker|microwave|juicer)\b/i;
@@ -888,7 +889,7 @@ ${h.snippet}`;
     lines.push(block);
     delivered.push(h);
   }
-  const context = lines.join("\n\n");
+  const context = deliverTurnCaptions(db, lines, delivered, totalBudget);
   return { context, hits: delivered, tokensUsed: countTokens(context) };
 }
 

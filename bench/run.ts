@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { hindsightRecall } from "./lib/hindsight.js";
 import { prepareRun, sampleStrata } from "./lib/runs.js";
-import { deliveredEvidence } from "./lib/evidence.js";
+import { deliveredEvidence, deliveredLmeEvidence } from "./lib/evidence.js";
 // Benchmark runner. Usage:
 //   npx tsx bench/run.ts --dataset lme_s --system engram --budget 3000 \
 //       --answer qwen2.5:7b --judge qwen2.5:7b --stride 5 [--limit 20] [--resume]
@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { VaultIndexer } from "../src/core/index.js";
 import { loadLongMemEval, loadLocomo, lmeDate, locomoSessions } from "./lib/datasets.js";
 import type { LmeItem, LocomoConv } from "./lib/datasets.js";
-import { vaultFromLme, vaultFromLocomo, indexVault } from "./lib/ingest.js";
+import { vaultFromLme, vaultFromLocomo, indexVault, lmeTurnId, lmeGoldOpaqueIds, renderLocomoTurn } from "./lib/ingest.js";
 import {
   lmeAnswerPrompt,
   lmeJudgePrompt,
@@ -92,7 +92,7 @@ async function runPool<T>(items: T[], fn: (item: T) => Promise<void>): Promise<v
 interface Rec {
   qid: string;
   error?: string;
-  evidence?: ReturnType<typeof deliveredEvidence>;
+  evidence?: ReturnType<typeof deliveredEvidence> | ReturnType<typeof deliveredLmeEvidence>;
   dataset?: string;
   type: string;
   correct: boolean;
@@ -144,7 +144,7 @@ function lmeContextText(item: LmeItem, mode: "full" | "oracle"): string {
     const sid = item.haystack_session_ids[i];
     if (mode === "oracle" && !item.answer_session_ids.includes(sid)) return;
     const date = item.haystack_dates[i];
-    const body = session.map((t) => `${t.role}: ${t.content}`).join("\n");
+    const body = session.map((t, j) => `**${t.role}** (${lmeTurnId(i, j)}): ${t.content}`).join("\n");
     parts.push(`Session Date: ${date}\n${body}`);
   });
   return parts.join("\n\n");
@@ -302,7 +302,7 @@ function trimToBudget(text: string, maxTokens: number): string {
 const HINDSIGHT = process.env.HINDSIGHT_URL || "http://localhost:8888";
 async function hindsightCtx(item: LmeItem, budget: number): Promise<CtxResult> {
   return hindsightRecall(HINDSIGHT, item.question_id, item.question, item.haystack_sessions.map((session, i) => ({
-    content: session.map(t => `${t.role}: ${t.content}`).join("\n"),
+    content: session.map((t, j) => `**${t.role}** (${lmeTurnId(i, j)}): ${t.content}`).join("\n"),
     date: lmeDate(item.haystack_dates[i]).toISOString(),
   })), budget);
 }
@@ -322,6 +322,8 @@ async function answerAndJudge(item: LmeItem, now: Date, isAbs: boolean, ctx: Ctx
   record({
     qid: item.question_id,
     type: item.question_type + (isAbs ? "/abs" : ""),
+    evidence: deliveredLmeEvidence(ctx.context, lmeGoldOpaqueIds(item), item.haystack_sessions.flatMap((session, i) =>
+      session.flatMap((turn, j) => turn.has_answer === true ? [lmeTurnId(i, j)] : []))),
     correct: jr.correct,
     f1: +f.toFixed(3),
     hypothesis: ans.text.slice(0, 2000),
@@ -367,7 +369,7 @@ async function runLocomo() {
         try {
           const ctx = args.system === "hindsight"
             ? await hindsightRecall(HINDSIGHT, qid, qa.question, locomoSessions(conv.conversation).map(s => ({
-              content: s.turns.map(t => `${t.speaker}: ${t.text}`).join("\n"), date: s.date,
+              content: s.turns.map(renderLocomoTurn).join("\n"), date: s.date,
             })), budget)
             : sharedCtx ?? oracleLocomoCtx(conv, qa);
           await answerLocomo(conv, qid, qa, ctx);
@@ -398,7 +400,7 @@ async function runLocomo() {
 function fullLocomoCtx(conv: LocomoConv): CtxResult {
   const t0 = Date.now();
   const text = locomoSessions(conv.conversation)
-    .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `**${t.speaker}** (${t.dia_id}): ${t.text}`).join("\n"))
+    .map((s) => `Session Date: ${s.date}\n` + s.turns.map(renderLocomoTurn).join("\n"))
     .join("\n\n");
   const trimmed = trimToBudget(text, fullContextTokenCap());
   return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
@@ -413,7 +415,7 @@ function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxRes
     const turns = s.turns.filter((t) => wanted.has(t.dia_id));
     if (!turns.length) continue;
     found += turns.length;
-    parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `**${t.speaker}** (${t.dia_id}): ${t.text}`).join("\n"));
+    parts.push(`Session Date: ${s.date}\n` + turns.map(renderLocomoTurn).join("\n"));
   }
   const text = parts.join("\n\n");
   const trimmed = trimToBudget(text, fullContextTokenCap());

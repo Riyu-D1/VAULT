@@ -70,3 +70,39 @@ test("Hindsight uses retain and recall POSTs and packs the returned evidence", a
     vi.unstubAllGlobals();
   }
 });
+
+import { renderLocomoTurn, lmeTurnId } from "../bench/lib/ingest.js";
+import { deliveredLmeEvidence } from "../bench/lib/evidence.js";
+
+test("preserves image captions with the original transcript turn reference", () => {
+  const text = renderLocomoTurn({ speaker: "Mara", dia_id: "D3:2", text: "Here it is.",
+    blip_caption: "A red bicycle.\n  Photo at dusk." });
+  expect(text).toBe("**Mara** (D3:2): Here it is. [Image caption: A red bicycle. Photo at dusk.]");
+  expect(deliveredEvidence(text, ["D3:2"]).completeEvidence).toBe(true);
+});
+
+test("measures delivered LME sessions and turns via opaque references", () => {
+  const ref = lmeTurnId(2, 4);
+  expect(deliveredLmeEvidence(`**user** (${ref}): Brought the bike home.`, ["s002", "s003"], [ref])).toMatchObject({
+    deliveredTurnIds: ["s002:t5"], goldSessionRecall: 0.5, completeEvidence: false, goldTurnRecall: 1,
+  });
+});
+
+import { recall } from "../src/core/retrieve.js";
+import { testVault } from "./helpers.js";
+
+test("attached captions keep source identity and consume only leftover recall tokens", async () => {
+  const { dir, idx } = await testVault([
+    { path: "first.md", content: '---\nturn_captions: {"turn:1":"Red bike beside a wall."}\n---\n\n**Mara** (turn:1): I bought a bike.' },
+    { path: "second.md", content: '---\nturn_captions: {"turn:1":"A blue boat."}\n---\n\n**Finn** (turn:1): I bought a boat.' },
+  ]);
+  try {
+    const result = await recall(idx.db, "What did Mara buy?", { budgetTokens: 256, pathPrefix: "first", embed: false });
+    expect(result.context).toContain("**Mara** (turn:1): I bought a bike. [Image caption: Red bike beside a wall.]");
+    expect(result.context).not.toContain("blue boat");
+    expect(result.tokensUsed).toBeLessThanOrEqual(256);
+  } finally {
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
