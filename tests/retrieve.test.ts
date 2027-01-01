@@ -75,3 +75,23 @@ it("clips dialogue with speaker and neighboring evidence intact under the token 
   expect(packed.indexOf("D1:1")).toBeLessThan(packed.indexOf("D1:2"));
   expect(countTokens(packed)).toBeLessThanOrEqual(120);
 });
+
+import { attributeBridge } from "../src/core/bridge.js";
+import { testVault } from "./helpers.js";
+
+it("joins an indirect attribute to a value from the same speaker within the recall scope", async () => {
+  const { dir, idx } = await testVault([
+    { path: "allowed/a.md", content: "**Nora** (a:1): I moved from my home country." },
+    { path: "allowed/b.md", content: "**Eli** (b:1): My home country is Denmark.\n\n**Nora** (b:2): My home country, Estonia, is on the Baltic." },
+    { path: "other/c.md", content: "**Nora** (c:1): My home country is France." },
+  ]);
+  try {
+    const sources = [{ path: "allowed/a.md", snippet: "**Nora** (a:1): I moved from my home country." }];
+    expect(attributeBridge(idx.db, analyzeQuery("Where did Nora move from?"), sources, "allowed/"))
+      .toMatchObject({ answer: { ref: "b:2" }, phrase: "home country" });
+    expect(attributeBridge(idx.db, analyzeQuery("Where would Nora likely move?"), sources, "allowed/")).toBeUndefined();
+  } finally {
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

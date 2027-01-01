@@ -1,4 +1,6 @@
 import { deliverTurnCaptions } from "./captions.js";
+import { attributeBridge } from "./bridge.js";
+import { renderTurn } from "./turns.js";
 import { packDialogue } from "./pack.js";
 import { dialogueTurns } from "./turns.js";
 import type { EngramDB, ChunkRow } from "./db.js";
@@ -877,6 +879,21 @@ export async function recall(
     : memoryDigest(db, question, analysis, digestBudget, opts.pathPrefix);
   const evidenceBudget = Math.max(0, totalBudget - digest.tokens);
   const { hits } = await fusedQuery(db, question, { ...opts, budgetTokens: evidenceBudget });
+  const bridge = attributeBridge(db, analysis, hits, opts.pathPrefix);
+  if (bridge && hits.length && (opts.maxHits ?? 12) > 1) {
+    const snippet = renderTurn(bridge.answer);
+    if (countTokens(snippet) <= Math.min(125, Math.floor(evidenceBudget / 12))) {
+      const chunk = bridge.chunk;
+      const hit: Hit = {
+        chunkId: chunk.id, path: chunk.path, headingPath: chunk.heading_path,
+        startLine: chunk.start_line, endLine: chunk.end_line, snippet,
+        score: hits[0].score, channels: ["attribute-bridge"], dates: dateList(chunk),
+        tokens: countTokens(snippet) + 24, why: `same speaker resolves “${bridge.phrase}”`,
+      };
+      hits.splice(Math.min(6, hits.length), 0, hit);
+      hits.length = Math.min(hits.length, opts.maxHits ?? 12);
+    }
+  }
   const lines: string[] = [];
   if (digest.text) lines.push(digest.text);
   const delivered: Hit[] = [];
