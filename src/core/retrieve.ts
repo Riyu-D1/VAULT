@@ -214,6 +214,11 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
   return map;
 }
 
+function namedSpeakerMatches(speaker: string, analysis: QueryAnalysis): boolean {
+  const name = speaker.toLowerCase();
+  return analysis.entities.some(entity => entity.toLowerCase().replace(/['’]s$/, "") === name);
+}
+
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
   let rows: { chunk_id: number; subject: string; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
   try {
@@ -229,6 +234,7 @@ function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): Chann
       const cov = termCoverage(analysis.terms, r.subject + " " + r.text + " " + r.object + " " + r.predicate);
       const rare = termCoverage(analysis.rareTerms, r.subject + " " + r.text + " " + r.object);
       let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
+      if (namedSpeakerMatches(r.subject, analysis)) score += 0.15;
       if (r.predicate === "mentioned") score -= 0.14;
       if (analysis.cues.userCentric) score += r.source === "assistant" ? -0.18 : r.source === "user" ? 0.08 : 0;
       if (r.predicate === "event_mention" && r.source !== "assistant" && (analysis.type === "count" || analysis.type === "temporal")) score += 0.1;
@@ -364,6 +370,7 @@ function chunkIndependentScore(chunk: ChunkRow, analysis: QueryAnalysis): number
     const hit = userLines.some((l) => analysis.rareTerms.some((t) => l.toLowerCase().includes(t)));
     if (hit) s += 0.1;
   }
+  if (analysis.entities.length) s += 0.28 * userTurnEvidence(chunk, analysis, true);
   // Proximity: two or more discriminative terms close together are much more
   // valuable than the same terms scattered across a long session.
   const positions = analysis.rareTerms
@@ -573,19 +580,21 @@ function firstPersonActionHit(line: string, verb: string): boolean {
 
 /** User-turn evidence is much stronger than assistant advice for questions
  * about what the user did, attended, bought, or prefers. Returns 0..1. */
-function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis): number {
-  if (!analysis.cues.userCentric) return 0;
-  const lines = chunk.text.split(/\n+/).filter((l) => /^\*\*user\*\*:/i.test(l.trim()));
-  if (!lines.length) return 0;
+function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis, namedOnly = false): number {
+  if (!analysis.cues.userCentric && !analysis.entities.length) return 0;
   let hits = 0;
-  for (const line of lines) {
-    const lower = line.toLowerCase();
-    if (analysis.cues.actionVerb) {
-      if (firstPersonActionHit(line, analysis.cues.actionVerb)) hits++;
-      else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits += 0.2;
-    } else if (analysis.rareTerms.some((t) => termInText(t, lower))) hits++;
+  for (const line of chunk.text.split(/\n+/)) {
+    const turn = line.trim().match(/^\*\*([^*]+)\*\*(?:\s+\([^)]*\))?:\s*(.*)$/);
+    if (!turn) continue;
+    const named = namedSpeakerMatches(turn[1], analysis);
+    if (!named && (namedOnly || !analysis.cues.userCentric || turn[1].toLowerCase() !== "user")) continue;
+    const body = turn[2].toLowerCase();
+    const topical = analysis.rareTerms.some(t => termInText(t, body));
+    if (analysis.cues.actionVerb && firstPersonActionHit(body, analysis.cues.actionVerb)) hits += 1;
+    else if (topical) hits += analysis.cues.actionVerb ? 0.2 : 0.6;
+    else if (named && analysis.cues.enumeration && /\bi(?:'ve| have)?\s+[a-z]+(?:ed|ing)\b/.test(body)) hits += 0.25;
   }
-  return Math.max(Math.min(1, hits / 2), typedEpisodicEvidence(chunk, analysis));
+  return Math.max(Math.min(1, hits / 2), namedOnly ? 0 : typedEpisodicEvidence(chunk, analysis));
 }
 
 
@@ -772,7 +781,7 @@ ${p.rep.text}`));
         // Aggregation questions need repeated mentions of the same facet across
         // many sessions; treating those repetitions as redundant hides exactly
         // the evidence the question asks us to count or combine.
-        const aggregate = analysis.type === "count" || analysis.cues.order || analysis.type === "temporal";
+        const aggregate = analysis.cues.enumeration || analysis.type === "count" || analysis.cues.order || analysis.type === "temporal";
         const score = aggregate ? base * 0.96 + novel * 0.06 : base * 0.78 + novel * 0.34;
         if (score > bestScore) { bestScore = score; bestI = i; }
       }

@@ -50,3 +50,12 @@ describe("temporal intent analysis", () => {
     expect(a.type).toBe("general");
   });
 });
+
+
+it("recognizes named-person enumerations without classifying ordinary lookups", () => {
+  expect(analyzeQuery("Which novels has Elena read?").cues).toMatchObject({
+    enumeration: true, actionVerb: "read", userCentric: false,
+  });
+  expect(analyzeQuery("What is Elena's address?").cues.enumeration).toBe(false);
+  expect(analyzeQuery("List the cities I visited.").cues.enumeration).toBe(true);
+});
