@@ -6,7 +6,7 @@ import { dialogueTurns } from "./turns.js";
 import type { EngramDB, ChunkRow } from "./db.js";
 import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
-import { overlapsRange } from "./timeparse.js";
+import { calendarDifference, overlapsRange } from "./timeparse.js";
 import { memoryDigest } from "./digest.js";
 import { rerankPairs, rerankerEnabled } from "./rerank.js";
 import {
@@ -965,10 +965,15 @@ export async function recall(
       hits.length = Math.min(hits.length, opts.maxHits ?? 12);
     }
   }
+  // Put source-backed answers first in chronological order when chronology is
+  // directly requested. Do the arithmetic only over excerpts actually delivered.
+  const chronological = /^\s*(?:in what order|what (?:was|is) the (?:order|sequence)|list .+ chronologically)\b/i.test(question);
   const lines: string[] = [];
   if (digest.text) lines.push(digest.text);
   const delivered: Hit[] = [];
-  for (const h of hits) {
+  for (const h of chronological
+    ? [...hits].sort((a, b) => (a.dates[0] ?? "9999").localeCompare(b.dates[0] ?? "9999"))
+    : hits) {
     const ref = `${h.path}${h.headingPath ? "#" + h.headingPath.split(" > ").pop() : ""}`;
     const date = h.dates.length ? ` (${h.dates[0]})` : "";
     const block = `[${delivered.length + 1}] ${ref}${date}
@@ -976,6 +981,16 @@ ${h.snippet}`;
     if (countTokens([...lines, block].join("\n\n")) > totalBudget) continue;
     lines.push(block);
     delivered.push(h);
+  }
+  const calculation = calendarDifference(question,
+    delivered.map((hit, i) => ({ text: hit.snippet, citation: i + 1, date: hit.dates[0] })), now);
+  if (calculation) {
+    const annotated = [...lines, calculation].join("\n\n");
+    if (countTokens(annotated) <= totalBudget) lines.push(calculation);
+    else if (digest.text && countTokens([...lines.slice(1), calculation].join("\n\n")) <= totalBudget) {
+      lines.shift();
+      lines.push(calculation);
+    }
   }
   const context = deliverTurnCaptions(db, lines, delivered, totalBudget);
   return { context, hits: delivered, tokensUsed: countTokens(context) };

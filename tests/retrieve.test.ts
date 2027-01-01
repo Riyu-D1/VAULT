@@ -116,3 +116,26 @@ it("reserves bounded, attributed evidence from additional sessions for a list", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { calendarDifference } from "../src/core/timeparse.js";
+
+it("computes calendar differences from unambiguous, cited event dates", () => {
+  const evidence = [
+    { text: "I adopted my dog on February 28, 2024.", citation: 2 },
+    { text: "I registered my dog on March 2, 2024.", citation: 5 },
+  ];
+  expect(calendarDifference("How many days between I adopted my dog and I registered my dog?", evidence))
+    .toBe("Calendar difference: 2024-02-28 ([2]) to 2024-03-02 ([5]) = 3 days.");
+  expect(calendarDifference("How many days ago did I meet Robin?", [
+    { text: "I met Robin yesterday.", date: "2024-03-01", citation: 3 },
+  ], new Date("2024-03-04T12:00:00Z"))).toContain("4 days");
+  expect(calendarDifference("How many days ago did I visit Rome?", [
+    { text: "I visited Rome yesterday.", date: "2024-03-01", citation: 3 },
+  ], new Date("2024-03-04T12:00:00Z"))).toContain("4 days");
+  expect(calendarDifference("How many months between January 31, 2024 and February 29, 2024?", []))
+    .toContain("1 month");
+  expect(calendarDifference("How many days between February 30, 2024 and March 6, 2024?", [])).toBeUndefined();
+  expect(calendarDifference("How many days between I adopted my dog and I registered my dog?", [
+    ...evidence, { text: "I adopted my dog on March 1, 2024.", citation: 6 },
+  ])).toBeUndefined();
+});

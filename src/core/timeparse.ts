@@ -146,3 +146,80 @@ export function overlapsRange(start: string | undefined, end: string | undefined
   if (!s && !e) return false;
   return (!since || (e ?? s ?? "") >= since) && (!until || (s ?? e ?? "") <= until);
 }
+
+/** Parse validated absolute calendar dates in ISO or month-name form. */
+function exactCalendarDays(text: string): string[] {
+  const absolute = /\b(?:\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4})\b/gi;
+  return [...text.matchAll(absolute)].flatMap(([match]) => {
+    const parsed = resolveTemporalMention(match, "2000-01-01").start;
+    if (!parsed) return [];
+    const date = refDate(parsed);
+    return Number.isFinite(date.getTime()) && iso(date) === parsed ? [parsed] : [];
+  });
+}
+
+export function calendarDifference(
+  question: string,
+  evidence: { text: string; citation: number; date?: string }[],
+  now?: Date,
+): string | undefined {
+  const duration = question.match(/\bhow (?:many (days|weeks|months|years)|long)\b/i);
+  if (!duration) return;
+  const unit = duration[1]?.toLowerCase() ?? "days";
+  const endpoints = /\bbetween\s+(.+?)\s+and\s+(.+?)\??$|\bfrom\s+(.+?)\s+(?:to|until)\s+(.+?)\??$/i.exec(question);
+  const elapsed = /^how many (?:days|weeks|months|years) ago (?:did|was|were)\s+(.+?)\??$/i.exec(question.trim());
+  if (!endpoints && (!elapsed || !now || !Number.isFinite(+now))) return;
+  const sides = endpoints ? [endpoints[1] ?? endpoints[3], endpoints[2] ?? endpoints[4]] : [elapsed![1], iso(now!)];
+  const resolve = (side: string) => {
+    const quoted = exactCalendarDays(side);
+    if (quoted.length === 1) return { day: quoted[0], label: "question" };
+    if (quoted.length) return;
+    const terms = side.toLowerCase().match(/[a-z]{4,}/g)?.filter(word =>
+      !/^(?:when|what|which|then|that|first|last|after|before|until|with|from|there|happened|time|started)$/.test(word));
+    if (!terms?.length) return;
+    const found = new Map<string, number>();
+    for (const { text, citation, date } of evidence) {
+      for (const sentence of text.split(/(?<=[.!?])\s+|\n+/)) {
+        const lower = sentence.toLowerCase();
+        const irregular: Record<string, string> = { meet: "met", buy: "bought", spend: "spent",
+          bring: "brought", take: "took", leave: "left", begin: "began", give: "gave" };
+        if (!terms.every(term => new RegExp(`\\b(?:${term}\\w*|${irregular[term] ?? term})\\b`).test(lower))) continue;
+        const absolute = exactCalendarDays(sentence);
+        for (const day of absolute) found.set(day, citation);
+        if (absolute.length || !date || !/\b(?:yesterday|today|tomorrow|last night|this morning|\d+ days? ago)\b/i.test(sentence)) continue;
+        const relative = resolveTemporalMention(sentence, date);
+        if (relative.kind === "exact" && relative.start) found.set(relative.start, citation);
+      }
+    }
+    if (found.size !== 1) return;
+    const [day, citation] = [...found][0];
+    return { day, label: `[${citation}]` };
+  };
+  const start = resolve(sides[0]);
+  const end = resolve(sides[1]);
+  if (!start || !end || (elapsed && start.day > end.day) || (start.day === end.day && start.label === end.label && sides[0] !== sides[1])) return;
+  const a = refDate(start.day);
+  const b = refDate(end.day);
+  const [early, late] = a <= b ? [a, b] : [b, a];
+  const days = (late.getTime() - early.getTime()) / 86400_000;
+  let answer = `${days} ${days === 1 ? "day" : "days"}`;
+  if (unit === "weeks") {
+    const weeks = Math.floor(days / 7);
+    const remainder = days % 7;
+    answer = `${weeks} ${weeks === 1 ? "week" : "weeks"}${remainder ? ` and ${remainder} ${remainder === 1 ? "day" : "days"}` : ""}`;
+  } else if (unit === "months" || unit === "years") {
+    const step = unit === "years" ? 12 : 1;
+    let whole = Math.floor(((late.getUTCFullYear() - early.getUTCFullYear()) * 12
+      + late.getUTCMonth() - early.getUTCMonth()) / step);
+    const anniversary = (n: number) => {
+      const date = new Date(Date.UTC(early.getUTCFullYear(), early.getUTCMonth() + n * step, 1));
+      const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+      date.setUTCDate(Math.min(early.getUTCDate(), lastDay));
+      return iso(date);
+    };
+    if (anniversary(whole) > iso(late)) whole--;
+    if (anniversary(whole) !== iso(late)) return;
+    answer = `${whole} ${whole === 1 ? unit.slice(0, -1) : unit}`;
+  }
+  return `Calendar difference: ${start.day} (${start.label}) to ${end.day} (${end.label}) = ${answer}.`;
+}
