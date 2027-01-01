@@ -1,3 +1,4 @@
+import { deliveredEvidence } from "./lib/evidence.js";
 // Benchmark runner. Usage:
 //   npx tsx bench/run.ts --dataset lme_s --system engram --budget 3000 \
 //       --answer qwen2.5:7b --judge qwen2.5:7b --stride 5 [--limit 20] [--resume]
@@ -85,6 +86,7 @@ async function runPool<T>(items: T[], fn: (item: T) => Promise<void>): Promise<v
 
 interface Rec {
   qid: string;
+  evidence?: ReturnType<typeof deliveredEvidence>;
   dataset?: string;
   type: string;
   correct: boolean;
@@ -398,7 +400,7 @@ async function runLocomo() {
 function fullLocomoCtx(conv: LocomoConv): CtxResult {
   const t0 = Date.now();
   const text = locomoSessions(conv.conversation)
-    .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"))
+    .map((s) => `Session Date: ${s.date}\n` + s.turns.map((t) => `**${t.speaker}** (${t.dia_id}): ${t.text}`).join("\n"))
     .join("\n\n");
   const trimmed = trimToBudget(text, fullContextTokenCap());
   return { context: trimmed, tokens: countTokens(trimmed), ms: Date.now() - t0 };
@@ -413,7 +415,7 @@ function oracleLocomoCtx(conv: LocomoConv, qa: LocomoConv["qa"][number]): CtxRes
     const turns = s.turns.filter((t) => wanted.has(t.dia_id));
     if (!turns.length) continue;
     found += turns.length;
-    parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `${t.speaker}: ${t.text}`).join("\n"));
+    parts.push(`Session Date: ${s.date}\n` + turns.map((t) => `**${t.speaker}** (${t.dia_id}): ${t.text}`).join("\n"));
   }
   const text = parts.join("\n\n");
   const trimmed = trimToBudget(text, fullContextTokenCap());
@@ -433,6 +435,7 @@ async function answerLocomo(conv: LocomoConv, qid: string, qa: LocomoConv["qa"][
   record({
     qid,
     type: `cat${qa.category}`,
+    evidence: deliveredEvidence(ctx.context, qa.evidence ?? [], ans.text),
     correct: jr.correct,
     f1: +f1(ans.text, ref).toFixed(3),
     hypothesis: ans.text.slice(0, 2000),

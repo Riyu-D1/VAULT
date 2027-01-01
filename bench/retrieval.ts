@@ -1,3 +1,5 @@
+import { recall } from "../src/core/retrieve.js";
+import { deliveredEvidence } from "./lib/evidence.js";
 // Retrieval-only benchmark: measure gold-session recall without paying for an
 // answer or judge model. This is the fast iteration loop for ranking changes.
 //
@@ -54,6 +56,7 @@ const systemName = args.system ?? "engram";
 const runName = args.tag ?? `retrieval_${args.dataset}${systemName === "engram" ? "" : `_${systemName}`}${args.embed ? "_hybrid" : "_bm25"}`;
 
 interface Row {
+  evidence?: ReturnType<typeof deliveredEvidence>;
   qid: string;
   type: string;
   gold: string[];
@@ -292,14 +295,15 @@ async function runLocomo() {
       }
       for (const { qa, qaIndex } of qas) {
         const t0 = performance.now();
-        const hits = await search(idx.db, qa.question, {
+        const { hits, context } = await recall(idx.db, qa.question, {
           budgetTokens,
           snippetTokens,
           k: candidates,
           embed: args.embed,
         });
         const ms = performance.now() - t0;
-        const row = scoreRow(stableRefs.get(qaIndex) ?? `${conv.sample_id}#${qaIndex}`, `cat${qa.category}`, locomoGoldSessions(conv, qa.evidence ?? []), hits, ms);
+        const row = { ...scoreRow(stableRefs.get(qaIndex) ?? `${conv.sample_id}#${qaIndex}`, `cat${qa.category}`, locomoGoldSessions(conv, qa.evidence ?? []), hits, ms),
+          evidence: deliveredEvidence(context, qa.evidence ?? []) };
         rows.push(row);
         appendFileSync(outFile, JSON.stringify(row) + "\n");
       }
