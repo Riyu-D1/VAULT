@@ -256,8 +256,12 @@ export function analyzeQuery(raw: string, now = new Date()): QueryAnalysis {
   const date = temporal.explicit || /\b(when|what date|which day|what month|what year)\b/.test(lower);
   const person = /\b(who|with whom|whose|person|friend|coworker|colleague|partner)\b/.test(lower) || entities.length > 0;
   const userCentric = /\b(i|me|my|mine|we|our|user)\b/.test(lower);
-  const enumeration = /^(?:list|name|enumerate)\b|^(?:what|which)\s+(?:different\s+)?[a-z-]{3,}s\s+(?:did|do|does|has|have|had|were|are|can)\b/.test(lower);
-  const actionM = lower.match(/\bdid\s+(?:i|we)\s+([a-z][a-z-]+)/) ??
+  const enumeration =
+    /^(?:list|name|enumerate)\b/.test(lower) ||
+    /^(?:what|which)\s+(?:(?:kind|kinds|type|types) of\s+)?(?:[a-z-]+\s+){0,3}[a-z-]{3,}s\s+(?:did|do|does|has|have|had|were|are|can)\b/.test(lower) ||
+    /^(?:what are|which of)\b.{0,100}\b(?:goals|activities|interests|hobbies|places|items|experiences)\b/.test(lower) ||
+    /^(?:what|which)\b.{0,100}\b(?:in common|share)\??$/.test(lower);
+  const actionM = lower.match(/\b(?:did|do|have|had)\s+(?:i|we)\s+(?:ever\s+)?([a-z][a-z-]+)/) ??
     raw.match(/\b(?:did|does|do|has|have|had)\s+(?:[A-Z][\w'-]*\s+){1,3}([a-z][a-z-]+)/);
   const actionVerb = actionM && !/^(do|doing|done|have|had|get|got|go|went|say|said|tell|told)$/.test(actionM[1]) ? actionM[1] : undefined;
 

@@ -95,3 +95,24 @@ it("joins an indirect attribute to a value from the same speaker within the reca
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("reserves bounded, attributed evidence from additional sessions for a list", async () => {
+  const { dir, idx } = await testVault(Array.from({ length: 16 }, (_, i) => ({
+    path: `session-${i}.md`,
+    content: `**user** (t:${i}): I read the novel called Volume ${i}.\n\n**assistant**: You might read another novel.`,
+  })));
+  try {
+    const result = await recall(idx.db, "Which novels have I read?", { embed: false, budgetTokens: 1100 });
+    const sweep = result.hits.filter(hit => hit.channels.includes("enumeration"));
+    expect(sweep.length).toBeGreaterThan(0);
+    expect(sweep.length).toBeLessThanOrEqual(4);
+    expect(sweep.every(hit => !hit.snippet.includes("assistant"))).toBe(true);
+    expect(new Set(sweep.map(hit => hit.path)).size).toBe(sweep.length);
+    expect(result.tokensUsed).toBeLessThanOrEqual(1100);
+    const single = await recall(idx.db, "Did I read Volume 2?", { embed: false, budgetTokens: 1100 });
+    expect(single.hits.some(hit => hit.channels.includes("enumeration"))).toBe(false);
+  } finally {
+    idx.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

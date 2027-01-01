@@ -221,7 +221,8 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
 
 function namedSpeakerMatches(speaker: string, analysis: QueryAnalysis): boolean {
   const name = speaker.toLowerCase();
-  return analysis.entities.some(entity => entity.toLowerCase().replace(/['’]s$/, "") === name);
+  return analysis.entities.some(entity => entity.toLowerCase().split(/\s+and\s+/)
+    .some(part => part.replace(/['’]s$/, "") === name));
 }
 
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
@@ -666,6 +667,51 @@ function applyDenseConsensus(pages: PageCandidate[], vecRanks: ChannelRanks, ana
   top.page.final *= 1 + 0.5 * Math.min(1, top.mass / 0.75);
 }
 
+function enumerationCandidates(
+  db: EngramDB, analysis: QueryAnalysis, primaryPaths: Set<string>, pathPrefix = "",
+): { chunk: ChunkRow; snippet: string; score: number }[] {
+  if ((!analysis.cues.enumeration && analysis.type !== "count") || analysis.cues.duration ||
+      /\b(?:would|could|might|likely)\b/i.test(analysis.raw)) return [];
+  if (!analysis.cues.userCentric && !analysis.entities.length) return [];
+  const names = new Set(analysis.entities.flatMap(queryTerms));
+  const shared = /\b(?:in common|share)\??$/i.test(analysis.raw);
+  const topical = analysis.rareTerms.filter(t => !names.has(t) && !/^\d/.test(t)
+    && !/^(?:different|separate|various|total|across|both|common|share)$/.test(t));
+  const terms = [...new Set([...topical, ...(shared ? ["like", "love", "enjoy", "hobby", "favorite"] : [])])];
+  const prefixes = terms.flatMap(term => {
+    const stem = term.replace(/(?:ptions?|ments?|ing|ed|es|s)$/, "");
+    return stem.length >= 5 && stem !== term ? [term, stem] : [term];
+  });
+  if (!terms.length) return [];
+  const rows = db.db.prepare(`
+    SELECT c.* FROM chunks_fts JOIN chunks c ON c.id=chunks_fts.rowid
+    WHERE chunks_fts MATCH ? AND substr(c.path, 1, length(?)) = ?
+    ORDER BY rank, c.id LIMIT 160
+  `).all(ftsQuery(prefixes), pathPrefix, pathPrefix) as ChunkRow[];
+  const byPath = new Map<string, { chunk: ChunkRow; snippet: string; score: number }>();
+  for (const chunk of rows) {
+    if (primaryPaths.has(chunk.path) || (analysis.temporal.explicit &&
+        !dateOverlap(dateList(chunk), analysis.temporal.since, analysis.temporal.until))) continue;
+    for (const turn of dialogueTurns(chunk.text)) {
+      const correctSpeaker = namedSpeakerMatches(turn.speaker, analysis)
+        || (analysis.cues.userCentric && turn.speaker.toLowerCase() === "user");
+      if (!correctSpeaker) continue;
+      const action = analysis.cues.actionVerb;
+      const performed = action && firstPersonActionHit(turn.text, action);
+      const text = queryTerms(turn.text);
+      const matches = terms.filter(term => termInText(term, turn.text.toLowerCase()) ||
+        (term.length >= 6 && prefixes.some(prefix => prefix !== term && term.startsWith(prefix)
+          && text.some(word => word.startsWith(prefix))))).length;
+      if (!matches && !performed) continue;
+      const score = Number(!!performed) + matches / terms.length;
+      const snippet = renderTurn(turn);
+      if (countTokens(snippet) > 105 || score <= (byPath.get(chunk.path)?.score ?? 0)) continue;
+      byPath.set(chunk.path, { chunk, snippet, score });
+    }
+  }
+  return [...byPath.values()].sort((a, b) => b.score - a.score || a.chunk.path.localeCompare(b.chunk.path)).slice(0, 4);
+}
+
 async function packHits(
   db: EngramDB,
   query: string,
@@ -736,13 +782,26 @@ ${p.rep.text}`));
   const seenSnippets: Set<string>[] = [];
   let used = 0;
   const minUniquePages = Math.min(8, pages.length);
+  const sweep = budget >= 900 && maxHits >= 8
+    ? enumerationCandidates(db, analysis, new Set(pages.slice(0, 8).map(page => page.path)), opts.pathPrefix)
+    : [];
+  const reserved: typeof sweep = [];
+  let reserve = 0;
+  for (const candidate of sweep) {
+    const cost = countTokens(candidate.snippet) + 24;
+    if (reserve + cost > Math.min(440, Math.floor(budget * 0.16))) continue;
+    reserved.push(candidate);
+    reserve += cost;
+  }
+  let packBudget = budget - reserve;
+  let packLimit = maxHits - reserved.length;
 
-  const emit = (p: PageCandidate, chunk: ChunkRow): boolean => {
-    if (hits.length >= maxHits) return false;
+  const emit = (p: PageCandidate, chunk: ChunkRow, excerpt?: string): boolean => {
+    if (hits.length >= packLimit) return false;
     const terms = analysis.rareTerms.length ? analysis.rareTerms : analysis.terms;
-    const cap = Math.min(snipTok, budget - used - 24);
+    const cap = Math.min(snipTok, packBudget - used - 24);
     if (cap <= 0) return false;
-    const snippet = packDialogue(chunk.text, terms, cap, (speaker, text) => {
+    const snippet = excerpt ?? packDialogue(chunk.text, terms, cap, (speaker, text) => {
       if (!namedSpeakerMatches(speaker, analysis)
         && !(analysis.cues.userCentric && speaker.toLowerCase() === "user")) return 0;
       const action = analysis.cues.actionVerb;
@@ -751,7 +810,7 @@ ${p.rep.text}`));
     const sig = snippetSignature(snippet);
     if (seenSnippets.some((s) => jaccard(s, sig) > 0.86)) return false;
     const t = countTokens(snippet) + 24; // +citation overhead
-    if (used + t > budget) return false;
+    if (used + t > packBudget) return false;
     used += t;
     seenSnippets.push(sig);
     perFile.set(chunk.path, (perFile.get(chunk.path) ?? 0) + 1);
@@ -782,7 +841,7 @@ ${p.rep.text}`));
     const covered = new Set<string>();
     const pool = [...pages];
     const denom = Math.max(1, analysis.rareTerms.length);
-    while (pool.length && used < budget && hits.length < maxHits) {
+    while (pool.length && used < packBudget && hits.length < packLimit) {
       let bestI = 0;
       let bestScore = -Infinity;
       for (let i = 0; i < pool.length; i++) {
@@ -802,9 +861,21 @@ ${p.rep.text}`));
     }
   } else {
     for (const p of pages) {
-      if (used >= budget || hits.length >= maxHits) break;
+      if (used >= packBudget || hits.length >= packLimit) break;
       emit(p, p.rep);
     }
+  }
+
+  packBudget = budget;
+  packLimit = maxHits;
+  for (const { chunk, snippet, score } of reserved) {
+    if (perFile.has(chunk.path)) continue;
+    const page: PageCandidate = {
+      path: chunk.path, chunks: [chunk], ranks: {}, fused: 0, heuristic: 0,
+      final: 0, rep: chunk, channels: ["enumeration"],
+    };
+    page.heuristic = score / 2;
+    emit(page, chunk, snippet);
   }
 
   // Only after every strong distinct page had a chance may a second chunk from
