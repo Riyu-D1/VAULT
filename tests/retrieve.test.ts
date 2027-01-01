@@ -59,3 +59,19 @@ it("recognizes named-person enumerations without classifying ordinary lookups", 
   expect(analyzeQuery("What is Elena's address?").cues.enumeration).toBe(false);
   expect(analyzeQuery("List the cities I visited.").cues.enumeration).toBe(true);
 });
+
+import { packDialogue } from "../src/core/pack.js";
+import { countTokens } from "../src/core/parse.js";
+
+it("clips dialogue with speaker and neighboring evidence intact under the token cap", () => {
+  const text = [
+    "**Eli** (D1:1): Did you keep the old passport?",
+    "**Nora** (D1:2): Yes, the old passport was in the green box. " + "Unused detail. ".repeat(80),
+    "**Eli** (D1:3): That was in your loft.",
+  ].join("\n\n");
+  const packed = packDialogue(text, ["passport"], 120, speaker => speaker === "Nora" ? 0.4 : 0)!;
+  expect(packed).toContain("**Nora** (D1:2): Yes, the old passport");
+  expect(packed).toContain("That was in your loft.");
+  expect(packed.indexOf("D1:1")).toBeLessThan(packed.indexOf("D1:2"));
+  expect(countTokens(packed)).toBeLessThanOrEqual(120);
+});

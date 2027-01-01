@@ -1,3 +1,5 @@
+import { packDialogue } from "./pack.js";
+import { dialogueTurns } from "./turns.js";
 import type { EngramDB, ChunkRow } from "./db.js";
 import { embedQuery } from "./embed.js";
 import { countTokens, splitSections } from "./parse.js";
@@ -583,12 +585,10 @@ function firstPersonActionHit(line: string, verb: string): boolean {
 function userTurnEvidence(chunk: ChunkRow, analysis: QueryAnalysis, namedOnly = false): number {
   if (!analysis.cues.userCentric && !analysis.entities.length) return 0;
   let hits = 0;
-  for (const line of chunk.text.split(/\n+/)) {
-    const turn = line.trim().match(/^\*\*([^*]+)\*\*(?:\s+\([^)]*\))?:\s*(.*)$/);
-    if (!turn) continue;
-    const named = namedSpeakerMatches(turn[1], analysis);
-    if (!named && (namedOnly || !analysis.cues.userCentric || turn[1].toLowerCase() !== "user")) continue;
-    const body = turn[2].toLowerCase();
+  for (const turn of dialogueTurns(chunk.text)) {
+    const named = namedSpeakerMatches(turn.speaker, analysis);
+    if (!named && (namedOnly || !analysis.cues.userCentric || turn.speaker.toLowerCase() !== "user")) continue;
+    const body = turn.text.toLowerCase();
     const topical = analysis.rareTerms.some(t => termInText(t, body));
     if (analysis.cues.actionVerb && firstPersonActionHit(body, analysis.cues.actionVerb)) hits += 1;
     else if (topical) hits += analysis.cues.actionVerb ? 0.2 : 0.6;
@@ -736,11 +736,19 @@ ${p.rep.text}`));
 
   const emit = (p: PageCandidate, chunk: ChunkRow): boolean => {
     if (hits.length >= maxHits) return false;
-    const snippet = bestWindow(chunk.text, analysis.rareTerms.length ? analysis.rareTerms : analysis.terms, snipTok);
+    const terms = analysis.rareTerms.length ? analysis.rareTerms : analysis.terms;
+    const cap = Math.min(snipTok, budget - used - 24);
+    if (cap <= 0) return false;
+    const snippet = packDialogue(chunk.text, terms, cap, (speaker, text) => {
+      if (!namedSpeakerMatches(speaker, analysis)
+        && !(analysis.cues.userCentric && speaker.toLowerCase() === "user")) return 0;
+      const action = analysis.cues.actionVerb;
+      return 0.22 + (action && firstPersonActionHit(text, action) ? 0.42 : 0);
+    }) ?? bestWindow(chunk.text, terms, cap);
     const sig = snippetSignature(snippet);
     if (seenSnippets.some((s) => jaccard(s, sig) > 0.86)) return false;
     const t = countTokens(snippet) + 24; // +citation overhead
-    if (used + t > budget && hits.length > 0) return false;
+    if (used + t > budget) return false;
     used += t;
     seenSnippets.push(sig);
     perFile.set(chunk.path, (perFile.get(chunk.path) ?? 0) + 1);
@@ -866,18 +874,22 @@ export async function recall(
   const digest = process.env.ENGRAM_MEMORY_DIGEST === "0"
     ? { text: "", tokens: 0, n: 0 }
     : memoryDigest(db, question, analysis, digestBudget, opts.pathPrefix);
-  const evidenceBudget = Math.max(128, totalBudget - digest.tokens);
+  const evidenceBudget = Math.max(0, totalBudget - digest.tokens);
   const { hits } = await fusedQuery(db, question, { ...opts, budgetTokens: evidenceBudget });
   const lines: string[] = [];
   if (digest.text) lines.push(digest.text);
-  hits.forEach((h, i) => {
+  const delivered: Hit[] = [];
+  for (const h of hits) {
     const ref = `${h.path}${h.headingPath ? "#" + h.headingPath.split(" > ").pop() : ""}`;
     const date = h.dates.length ? ` (${h.dates[0]})` : "";
-    lines.push(`[${i + 1}] ${ref}${date}
-${h.snippet}`);
-  });
+    const block = `[${delivered.length + 1}] ${ref}${date}
+${h.snippet}`;
+    if (countTokens([...lines, block].join("\n\n")) > totalBudget) continue;
+    lines.push(block);
+    delivered.push(h);
+  }
   const context = lines.join("\n\n");
-  return { context, hits, tokensUsed: digest.tokens + hits.reduce((a, h) => a + h.tokens, 0) };
+  return { context, hits: delivered, tokensUsed: countTokens(context) };
 }
 
 // ---------- progressive disclosure helpers ----------
