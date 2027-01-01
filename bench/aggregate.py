@@ -53,7 +53,7 @@ def load_runs(dirs):
                     r = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if r.get("error"):  # infra-error rows don't count as failures
+                if r.get("error") or r.get("hypothesis", "").startswith("ERROR"):  # infra-error rows don't count as failures
                     continue
                 if "recallAll" in r or "goldRanks" in r:
                     continue

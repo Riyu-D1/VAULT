@@ -123,7 +123,7 @@ def lme_judge_prompt(task: str, question: str, answer: str, response: str, abste
     )
 
 
-def judge(dataset: str, it: dict, response: str) -> bool:
+def judge(dataset: str, it: dict, response: str, model: str = LLM_MODEL) -> bool:
     answer_text = str(it["answer"])
     if __import__("os").environ.get("BENCH_MOCK_LLM") == "1":
         return f1(response, answer_text) > 0
@@ -133,7 +133,7 @@ def judge(dataset: str, it: dict, response: str) -> bool:
         prompt = lme_judge_prompt(
             str(it["type"]).removesuffix("/abs"), it["question"], answer_text, response,
             str(it["qid"]).endswith("_abs"))
-    txt, _ = chat(prompt, max_tokens=10)
+    txt, _ = chat(prompt, model, max_tokens=10)
     return bool(re.search(r"\byes\b", txt, re.I))
 
 
@@ -148,16 +148,17 @@ _LOCOMO_ANSWER = (
 )
 
 
-def answer(dataset: str, ctx: str, q: str, date: str = "") -> tuple[str, int]:
+def answer(dataset: str, ctx: str, q: str, date: str = "", model: str = LLM_MODEL) -> tuple[str, int]:
     p = (_LOCOMO_ANSWER if dataset == "locomo" else _LME_ANSWER).format(ctx=ctx, q=q, date=date)
-    return chat(p, max_tokens=256 if dataset == "locomo" else 512)
+    return chat(p, model, max_tokens=256 if dataset == "locomo" else 512)
 
 
 # ---------------- generic run loop ----------------
 
 def run_competitor(name: str, adapter, items: list[dict], dataset: str,
                    out_file: Path, resume: bool = True,
-                   adapter_factory=None, workers: int = 1) -> None:
+                   adapter_factory=None, workers: int = 1, *, budget: int = 3000,
+                   answer_model: str = LLM_MODEL, judge_model: str = LLM_MODEL) -> None:
     done = done_qids(out_file) if resume else set()
     write_lock = threading.Lock()
     failure_lock = threading.Lock()
@@ -183,16 +184,16 @@ def run_competitor(name: str, adapter, items: list[dict], dataset: str,
         rec = base_rec(it)
         try:
             t1 = time.time()
-            ctx, n_items = ad.context(it["question"], 3000)
+            ctx, n_items = ad.context(it["question"], budget)
             ret_ms = int((time.time() - t1) * 1000)
             a0 = time.time()
             if dataset == "locomo":
-                hyp, ptok = answer(dataset, ctx, it["question"])
+                hyp, ptok = answer(dataset, ctx, it["question"], model=answer_model)
             else:
-                hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""))
+                hyp, ptok = answer(dataset, ctx, it["question"], it.get("question_date", ""), model=answer_model)
             answer_ms = int((time.time() - a0) * 1000)
             j0 = time.time()
-            ok = judge(dataset, it, hyp)
+            ok = judge(dataset, it, hyp, model=judge_model)
             judge_ms = int((time.time() - j0) * 1000)
             rec.update({
                 "correct": ok, "f1": round(f1(hyp, str(it["answer"])), 4),

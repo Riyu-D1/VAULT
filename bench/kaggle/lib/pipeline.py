@@ -15,6 +15,7 @@ fullctx, oracle, hindsight(-ts adapter). Python-side: mem0, basic-memory,
 hindsight-py, graphiti — each best-effort, recorded SKIPPED on failure.
 """
 
+import hashlib
 import json
 import os
 import shlex
@@ -54,8 +55,6 @@ def deadline_note() -> bool:
 def _tsx(system: str, dataset: str, subset: int | None, stride: int, offset: int,
          budget: int, answer: str, judge: str, tag: str | None) -> int:
     run = tag or f"{dataset}_{system}"
-    for f in RESULTS_DIR.glob(f"{run}*.jsonl"):
-        strip_error_rows(f)
     cmd = ["npx", "tsx", "bench/run.ts", "--dataset", dataset, "--system", system,
            "--budget", str(budget), "--answer", answer, "--judge", judge,
            "--stride", str(stride), "--offset", str(offset), "--tag", run]
@@ -112,8 +111,20 @@ def _items_locomo() -> list[dict]:
     return items
 
 
+def _select_items(items, dataset, stride, offset, subset):
+    selected = [item for i, item in enumerate(items) if (i + offset) % stride == 0]
+    if not subset or dataset != "locomo" or subset >= len(selected):
+        return selected[:subset]
+    groups = {}
+    for item in selected:
+        groups.setdefault((item["group"], item["type"]), []).append(item)
+    return [group[i] for i in range(max(map(len, groups.values())))
+            for group in groups.values() if i < len(group)][:subset]
+
+
 def _run_python_system(name: str, dataset: str, items: list[dict],
-                       subset: int | None) -> None:
+                       subset: int | None, stride: int, offset: int,
+                       budget: int, answer: str, judge: str) -> None:
     pkg = PY_PACKAGES.get(name)
     if pkg:
         cmd = [sys.executable, "-m", "pip", "install", "-q", *shlex.split(pkg)]
@@ -127,25 +138,32 @@ def _run_python_system(name: str, dataset: str, items: list[dict],
     except Exception as e:
         competitors.record_skipped(name, dataset, f"{type(e).__name__}: {e}")
         return
-    todo = items[:subset] if subset else items
-    if out_file.exists():
-        strip_error_rows(out_file)
-    done = done_qids(out_file)
-    todo = [it for it in todo if it["qid"] not in done]
-    print(f"[{name}] {len(todo)} questions")
+    todo = _select_items(items, dataset, stride, offset, subset)
     workers = int(os.environ.get("BENCH_PY_CONCURRENCY", "4" if name == "mem0" else "1"))
     meta = {
         "run": f"{dataset}_{name}", "dataset": dataset, "system": name,
-        "answer_model": LLM_MODEL, "judge_model": LLM_MODEL, "seed": 0,
+        "answer_model": answer, "judge_model": judge, "seed": 0,
         "commit": COMMIT, "gpu": os.environ.get("BENCH_GPU", ""),
         "llm_backend": f"openai:{LLM_BASE_URL}", "subset": subset,
+        "budget_tokens": budget, "stride": stride, "offset": offset,
         "concurrency": workers,
-        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "data_hash": hashlib.sha256(json.dumps(todo, sort_keys=True).encode()).hexdigest(),
+        "settings": {key: value for key, value in os.environ.items()
+                     if key in ("BENCH_MOCK_LLM", "HINDSIGHT_RECALL_BUDGET", "EMBED_MODEL", "EMBED_BASE_URL")},
     }
-    (RESULTS_DIR / f"{dataset}_{name}.meta.json").write_text(json.dumps(meta, indent=2))
+    meta_file = out_file.with_suffix(".meta.json")
+    if out_file.exists():
+        prior = json.loads(meta_file.read_text()) if meta_file.exists() else {}
+        prior.pop("started_at", None)
+        if prior != meta:
+            raise ValueError(f"Run configuration changed for {out_file}. Use a separate results directory.")
+        strip_error_rows(out_file)
+    meta["started_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    meta_file.write_text(json.dumps(meta, indent=2))
     competitors.run_competitor(
         name, adapter, todo, dataset, out_file,
         adapter_factory=competitors.ADAPTERS[real], workers=workers,
+        budget=budget, answer_model=answer, judge_model=judge,
     )
 
 
@@ -178,7 +196,7 @@ def run_lme(systems=DEFAULT_SYSTEMS, subset: int | None = None, stride: int = 1,
         if s in TS_SYSTEMS:
             _tsx(s, "lme_s", subset, stride, offset, budget, answer, judge, None)
         elif s in PY_SYSTEMS:
-            _run_python_system(s, "lme_s", items, subset)
+            _run_python_system(s, "lme_s", items, subset, stride, offset, budget, answer, judge)
         else:
             print(f"unknown system {s}")
     print_summary()
@@ -198,7 +216,7 @@ def run_locomo(systems=DEFAULT_SYSTEMS, subset: int | None = None,
         if s in TS_SYSTEMS:
             _tsx(s, "locomo", subset, 1, 0, budget, answer, judge, None)
         elif s in PY_SYSTEMS:
-            _run_python_system(s, "locomo", items, subset)
+            _run_python_system(s, "locomo", items, subset, 1, 0, budget, answer, judge)
         else:
             print(f"unknown system {s}")
     print_summary()
