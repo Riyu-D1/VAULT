@@ -3,7 +3,7 @@ import * as sqliteVec from "sqlite-vec";
 import { mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export interface FileRow {
   path: string;
@@ -208,9 +208,28 @@ export class EngramDB {
     this.migrateV2();
     this.migrateV3();
     this.migrateV4();
+    this.migrateV5();
     this.db
       .prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)")
       .run(String(SCHEMA_VERSION));
+  }
+
+  private migrateV5() {
+    const columns = this.db.prepare("PRAGMA table_info(observations)").all() as { name: string }[];
+    if (columns.some(col => col.name === "bank")) return;
+    this.db.transaction(() => {
+      // These projections can be regenerated from facts. Old rows have no
+      // reliable bank because consolidation used to combine multiple banks.
+      for (const table of ["observations", "conflicts"]) {
+        const { sql } = this.db.prepare("SELECT sql FROM sqlite_master WHERE name=?").get(table) as { sql: string };
+        this.db.exec(`DROP TABLE ${table}`);
+        this.db.exec(sql.replace("subject TEXT", "bank TEXT NOT NULL DEFAULT '', subject TEXT")
+          .replace("UNIQUE(subject", "UNIQUE(bank,subject"));
+        this.db.exec(`CREATE INDEX idx_${table}_key ON ${table}(subject,predicate,status)`);
+      }
+      // Refresh facts from the source notes to populate named subjects.
+      this.db.exec("UPDATE files SET hash=''");
+    })();
   }
 
   private migrateV2() {

@@ -242,15 +242,15 @@ export function chunkSections(sections: ParsedSection[]): Chunk[] {
   return chunks;
 }
 
-function sentencePieces(text: string): { text: string; speaker: string }[] {
-  const out: { text: string; speaker: string }[] = [];
+function sentencePieces(text: string): { text: string; speaker: string; turnId?: string }[] {
+  const out: { text: string; speaker: string; turnId?: string }[] = [];
   for (const para of text.split(/\n{2,}/)) {
-    const m = para.trim().match(/^\*\*(user|assistant|[\w .-]{2,40})\*\*(?:\s+\([^)]*\))?:\s*/i);
+    const m = para.trim().match(/^\*\*(user|assistant|[\w .-]{2,40})\*\*(?:\s+\(([^)]*)\))?:\s*/i);
     const speaker = m ? m[1].toLowerCase() : "note";
     const body = m ? para.trim().slice(m[0].length) : para;
     for (const piece of body.split(/(?<=[.!?])\s+(?=[A-Z“"'\[])|\n+/)) {
       const t = piece.trim().replace(/\s+/g, " ");
-      if (t.length > 8) out.push({ text: t, speaker });
+      if (t.length > 8) out.push({ text: t, speaker, turnId: m?.[2] });
     }
   }
   return out;
@@ -285,12 +285,12 @@ function provenanceFromText(text: string): Partial<Pick<ParsedFact, "bank" | "ag
 function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
   const facts: ParsedFact[] = [];
   const push = (
-    piece: { text: string; speaker: string },
+    piece: { text: string; speaker: string; turnId?: string },
     predicate: string,
     object: string,
     confidence: number,
     importance: number,
-    subject = "user"
+    subject = piece.speaker === "note" ? "user" : piece.speaker
   ) => {
     const obj = cleanObject(object);
     if (!obj || obj.length < 2) return;
@@ -316,6 +316,7 @@ function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
       confidence: confidence + (nowish ? 0.08 : 0) + (temporal.kind === "exact" ? 0.04 : 0),
       importance,
       source: piece.speaker,
+      ...(piece.turnId ? { sourceRef: piece.turnId } : {}),
     });
   };
 
@@ -372,7 +373,7 @@ function extractFacts(text: string, fallbackDate?: string): ParsedFact[] {
       const explicitTime = resolveTemporalMention(t, fallbackDate).kind !== "none";
       const numericOrClock = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(t);
       const importance = firstPerson ? (explicitTime || numericOrClock ? 0.56 : 0.44) : 0.34;
-      if (!already) push(piece, firstPerson ? "event_mention" : "mentioned", t.slice(0, 180), firstPerson ? 0.56 : 0.4, importance, piece.speaker === "assistant" ? "assistant" : "user");
+      if (!already) push(piece, firstPerson ? "event_mention" : "mentioned", t.slice(0, 180), firstPerson ? 0.56 : 0.4, importance);
     }
   }
   const seen = new Set<string>();

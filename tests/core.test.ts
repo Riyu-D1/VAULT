@@ -139,3 +139,22 @@ describe("memory consolidation", () => {
     idx.stop();
   });
 });
+
+it("attributes named turns and consolidates state separately per person and bank", async () => {
+  const { idx, dir } = await testVault([
+    { path: "memory/work/2026-01-01.md", content: "**Eva** (D1:1): My favorite color is blue.\n\n**Sam** (D1:2): My favorite color is green." },
+    { path: "memory/home/2026-02-01.md", content: "**Eva** (D2:1): My favorite color is red." },
+  ]);
+  dirs.push(dir);
+  try {
+    const favorites = listFacts(idx.db).filter(f => f.predicate === "favorite:color");
+    expect(favorites.map(f => [f.bank, f.subject, f.sourceRef, f.status]).sort()).toEqual([
+      ["home", "eva", "D2:1", "active"],
+      ["work", "eva", "D1:1", "active"],
+      ["work", "sam", "D1:2", "active"],
+    ]);
+    expect(idx.db.db.prepare("SELECT bank FROM observations WHERE predicate='favorite:color'").all()).toHaveLength(3);
+  } finally {
+    idx.stop();
+  }
+});

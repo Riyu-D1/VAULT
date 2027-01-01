@@ -296,10 +296,11 @@ export class VaultIndexer {
       .prepare("SELECT rowid id,subject,predicate,object,date,text,status,confidence,importance,valid_from,valid_to,bank,agent FROM facts WHERE subject != ''")
       .all() as FactRow[];
     const statePred = /^(favorite:|attribute:|like|love|enjoy|prefer|hate|dislike|uses|work_|lives_in|is_a|graduated_with)/;
+    const scopeKey = (r: FactRow) => JSON.stringify([r.bank ?? "", r.subject.toLowerCase(), r.predicate.toLowerCase()]);
     const groups = new Map<string, FactRow[]>();
     for (const r of rows) {
       if (!statePred.test(r.predicate)) continue;
-      const key = `${r.subject.toLowerCase()}|${r.predicate.toLowerCase()}`;
+      const key = scopeKey(r);
       groups.set(key, [...(groups.get(key) ?? []), r]);
     }
     const superseded = new Set<number>();
@@ -326,17 +327,17 @@ export class VaultIndexer {
       for (const id of superseded) mark.run(id);
       this.db.db.prepare("DELETE FROM observations").run();
       const ins = this.db.db.prepare(
-        `INSERT OR REPLACE INTO observations(subject,predicate,text,status,confidence,evidence_json,valid_from,valid_to,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?)`
+        `INSERT OR REPLACE INTO observations(bank,subject,predicate,text,status,confidence,evidence_json,valid_from,valid_to,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?)`
       );
       const active = rows.filter((r) => !superseded.has(r.id) && statePred.test(r.predicate));
       const obsGroups = new Map<string, FactRow[]>();
       for (const r of active) {
-        const key = `${r.subject}|${r.predicate}`;
+        const key = scopeKey(r);
         obsGroups.set(key, [...(obsGroups.get(key) ?? []), r]);
       }
       const now = new Date().toISOString();
-      for (const [key, list] of obsGroups) {
+      for (const list of obsGroups.values()) {
         list.sort((a, b) => b.date.localeCompare(a.date));
         const latest = list[0];
         const objects = [...new Set(list.filter((r) => r.date === latest.date).map((r) => r.object))];
@@ -344,10 +345,7 @@ export class VaultIndexer {
         const text = `${latest.subject} ${pred}: ${objects.join(" or ")}`;
         const evidence = list.slice(0, 12).map((r) => ({ fact_id: r.id, date: r.date, quote: r.text.slice(0, 240) }));
         const confidence = Math.min(0.98, latest.confidence + Math.min(0.12, (list.length - 1) * 0.03));
-        const importance = Math.min(1, latest.importance + Math.min(0.15, list.length * 0.02));
-        void importance;
-        ins.run(latest.subject, latest.predicate, text, "active", confidence, JSON.stringify(evidence), latest.date, null, now);
-        void key;
+        ins.run(latest.bank ?? "", latest.subject, latest.predicate, text, "active", confidence, JSON.stringify(evidence), latest.date, null, now);
       }
 
       // Durable audit/history. Facts are immutable evidence rows; status is the
@@ -365,16 +363,16 @@ export class VaultIndexer {
       // for the same subject/predicate are surfaced as open conflicts while the
       // complete evidence history remains available.
       const upsertConflict = this.db.db.prepare(
-        `INSERT INTO conflicts(subject,predicate,objects_json,status,first_seen,last_seen,details)
-         VALUES(?,?,?,'open',?,?,?)
-         ON CONFLICT(subject,predicate,objects_json) DO UPDATE SET last_seen=excluded.last_seen,status='open'`
+        `INSERT INTO conflicts(bank,subject,predicate,objects_json,status,first_seen,last_seen,details)
+         VALUES(?,?,?,?,'open',?,?,?)
+         ON CONFLICT(bank,subject,predicate,objects_json) DO UPDATE SET last_seen=excluded.last_seen,status='open'`
       );
-      for (const [key, list] of obsGroups) {
+      for (const list of obsGroups.values()) {
         const activeObjects = [...new Set(list.filter((r) => !superseded.has(r.id)).map((r) => r.object))];
         if (activeObjects.length > 1) {
           const objectsJson = JSON.stringify([...activeObjects].sort());
-          const detail = `${activeObjects.length} active values for ${key}`;
-          upsertConflict.run(list[0].subject, list[0].predicate, objectsJson, list[list.length - 1]?.date ?? now.slice(0, 10), list[0]?.date ?? now.slice(0, 10), detail);
+          const detail = `${activeObjects.length} active values for ${list[0].subject} / ${list[0].predicate}`;
+          upsertConflict.run(list[0].bank ?? "", list[0].subject, list[0].predicate, objectsJson, list[list.length - 1]?.date ?? now.slice(0, 10), list[0]?.date ?? now.slice(0, 10), detail);
         }
       }
     });

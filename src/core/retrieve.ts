@@ -215,10 +215,10 @@ function temporalCandidates(db: EngramDB, temporal: TemporalConstraint, k: numbe
 }
 
 function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): ChannelRanks {
-  let rows: { chunk_id: number; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
+  let rows: { chunk_id: number; subject: string; text: string; date: string; predicate: string; object: string; status: string; confidence: number; importance: number; event_start?: string; event_end?: string; mention_date?: string; temporal_kind?: string; source?: string }[] = [];
   try {
     rows = db.db
-      .prepare("SELECT chunk_id, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind, source FROM facts ORDER BY date DESC LIMIT 6000")
+      .prepare("SELECT chunk_id, subject, text, date, predicate, object, status, confidence, importance, event_start, event_end, mention_date, temporal_kind, source FROM facts ORDER BY date DESC LIMIT 6000")
       .all() as typeof rows;
   } catch {
     return new Map();
@@ -226,8 +226,8 @@ function factCandidates(db: EngramDB, analysis: QueryAnalysis, k: number): Chann
   if (!rows.length) return new Map();
   const scored = rows
     .map((r) => {
-      const cov = termCoverage(analysis.terms, r.text + " " + r.object + " " + r.predicate);
-      const rare = termCoverage(analysis.rareTerms, r.text + " " + r.object);
+      const cov = termCoverage(analysis.terms, r.subject + " " + r.text + " " + r.object + " " + r.predicate);
+      const rare = termCoverage(analysis.rareTerms, r.subject + " " + r.text + " " + r.object);
       let score = cov.coverage * 0.48 + rare.coverage * 0.34 + r.importance * 0.12 + r.confidence * 0.06;
       if (r.predicate === "mentioned") score -= 0.14;
       if (analysis.cues.userCentric) score += r.source === "assistant" ? -0.18 : r.source === "user" ? 0.08 : 0;
