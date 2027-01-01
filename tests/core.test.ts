@@ -158,3 +158,21 @@ it("attributes named turns and consolidates state separately per person and bank
     idx.stop();
   }
 });
+
+it("keeps multiple preferences and activities across dates", async () => {
+  const { idx, dir } = await testVault([
+    { path: "2026-01-01.md", content: "I enjoy painting. I camped in the woods." },
+    { path: "2026-02-01.md", content: "I enjoy swimming. I camped at the beach." },
+  ]);
+  dirs.push(dir);
+  try {
+    const facts = listFacts(idx.db).filter(f => ["enjoy", "camped"].includes(f.predicate));
+    expect(facts).toHaveLength(4);
+    expect(facts.every(f => f.status === "active")).toBe(true);
+    const observation = idx.db.db.prepare("SELECT text FROM observations WHERE predicate='enjoy'").get();
+    expect(observation).toEqual({ text: "user enjoy: swimming, painting" });
+    expect(idx.db.stats().conflicts).toBe(0);
+  } finally {
+    idx.stop();
+  }
+});
